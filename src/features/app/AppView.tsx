@@ -721,6 +721,7 @@ export function AppView({ controller }: { controller: AppController }) {
             setEditorTab={setEditorTab}
             setIsEditorOpen={setIsEditorOpen}
             draftProfile={draftProfile}
+            tunnelStatus={tunnelStatuses[draftProfile.id]}
             draftValidationError={draftValidationError}
             proxyProbe={proxyProbe}
             proxyDiscovery={proxyDiscovery}

@@ -33,6 +33,7 @@ pub(super) struct DiagnosticProfilesSummary {
 pub(super) struct DiagnosticProfileSummary {
     index: usize,
     auth_method: AuthMethod,
+    tunnel_mode: TunnelMode,
     local_proxy_port: u16,
     local_proxy_protocol: ProxyProtocol,
     ssh_port: u16,
@@ -167,6 +168,7 @@ pub(super) fn diagnostic_profiles_summary(
             .map(|(index, profile)| DiagnosticProfileSummary {
                 index: index + 1,
                 auth_method: profile.auth_method.clone(),
+                tunnel_mode: profile.tunnel_mode,
                 local_proxy_port: profile.local_proxy_port,
                 local_proxy_protocol: profile.local_proxy_protocol.clone(),
                 ssh_port: profile.ssh_port,

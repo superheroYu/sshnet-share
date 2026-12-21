@@ -8,7 +8,7 @@
 
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg?logo=windows&logoColor=white)](#平台支持)
-[![Release: v0.1.2](https://img.shields.io/badge/release-v0.1.2-brightgreen.svg?logo=github&logoColor=white)](https://github.com/superheroYu/sshnet-share/releases/latest)
+[![Version: v0.1.4](https://img.shields.io/badge/version-v0.1.4-brightgreen.svg)](docs/stability-0.1.4.md)
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131.svg?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=white)](https://react.dev)
@@ -26,8 +26,8 @@ SSHNet Share 是一个 Windows 桌面客户端，用受管理的 SSH 反向隧�
 
 <table>
   <tr>
-    <td width="170"><b>当前发布版本</b></td>
-    <td><code>v0.1.2</code> &mdash; <a href="https://github.com/superheroYu/sshnet-share/releases/latest">前往 Releases 下载 Windows 安装包</a></td>
+    <td width="170"><b>当前源码版本</b></td>
+    <td><code>v0.1.4</code> &mdash; <a href="docs/stability-0.1.4.md">稳定性修复与复核步骤</a> · <a href="https://github.com/superheroYu/sshnet-share/releases/latest">已发布版本</a></td>
   </tr>
   <tr>
     <td><b>仓库地址</b></td>
@@ -62,7 +62,7 @@ SSHNet Share 是一个 Windows 桌面客户端，用受管理的 SSH 反向隧�
 
 ## 平台支持
 
-SSHNet Share `v0.1.2` **仅支持 Windows**。当前的安装包、更新器流程、凭据存储和 OpenSSH 行为检查都面向 Windows 桌面环境。
+SSHNet Share `v0.1.4` 桌面客户端**仅支持 Windows**。当前的安装包、更新器流程、凭据存储和 OpenSSH 行为检查都面向 Windows 桌面环境。
 
 ## 技术栈
 
@@ -80,7 +80,7 @@ SSHNet Share `v0.1.2` **仅支持 Windows**。当前的安装包、更新器流�
 - **React UI** 负责桌面体验：配置管理、活动连接、日志、设置、通知、诊断和面向发布的文案。
 - **Rust 后端** 负责系统相关能力：配置校验与存储、凭据引用、OpenSSH 参数构造、Host Key 信任、隧道生命周期、进程清理、日志、诊断和更新检查。
 - **每个配置** 负责一个本机代理端点和一个远端 loopback 端口。运行多个配置即可实现多端口、多代理端点的路由，覆盖不同本地代理、远端端口或 SSH 服务器。
-- **每条隧道** 由受管理的 Windows OpenSSH 子进程承载，使用显式 argv、应用专属 `known_hosts`、隐藏控制台窗口，以及等价于 `ssh.exe -N -T -R <remote>:<local>` 的反向转发。
+- **每条隧道** 使用独立的 Windows OpenSSH 子进程和应用专属 `known_hosts`。标准模式用 `ssh.exe -N -T -R` 转发。自动释放模式通过 `ssh.exe -T` 运行临时 Python 助手，用 SSH 会话的标准输入和输出传送 TCP 数据及心跳。
 - **前后端** 通过 Tauri commands 和 events 通信。状态变化和日志会推送到 UI，让长期运行的隧道无需打开 shell 也能被观察。
 - **用户数据** 默认保留在本地。配置、日志、known hosts、启动偏好和诊断 ZIP 存放在应用数据 / 日志目录下；诊断数据需要用户手动导出，并在分享前进行脱敏。
 
@@ -134,7 +134,7 @@ flowchart LR
   style RemoteHost fill:#f8fafc,stroke:#94a3b8,stroke-dasharray:5 5,color:#475569
 ```
 
-### 隧道启动和运行流程
+### 标准模式的启动和运行流程
 
 ```mermaid
 sequenceDiagram
@@ -188,6 +188,55 @@ sequenceDiagram
 
 **分发**
 - Windows NSIS 安装包和 Tauri updater 流程。
+
+## 按配置选择隧道模式
+
+打开配置编辑器，在「常规」下选择「隧道模式」并保存。正在运行的配置需停止后再启动，新模式才会生效。不同配置可以同时使用不同模式。
+
+| | 标准（默认） | 自动释放 |
+|---|---|---|
+| 远端要求 | 允许 OpenSSH 反向端口转发 | 允许非交互 SSH 命令，兼容 POSIX 引号的 shell，可运行 Python 3.8 或更高版本的 `python3` |
+| 谁监听固定端口 | 服务器的 SSH 服务 | 以登录用户身份运行的临时助手，仅监听 `127.0.0.1` |
+| Windows 突然掉线 | 由服务器检测并清理旧连接 | 最后一次有效心跳回复后约 60 秒，助手关闭自己持有的连接并退出 |
+| 本机代理 | 保留已有代理探测逻辑 | 只连接本配置指定的本机端口，启动时验证所选协议 |
+
+旧配置默认保留标准模式。**自动释放无需 root 权限，无需修改服务器配置或安装常驻服务**。助手通过 SSH 命令在内存中运行，不创建脚本文件。服务器需要允许此用途且不能向命令标准输出插入额外文本。缺少运行条件时会提示错误，不会自动切回标准模式。
+
+自动释放模式支持 HTTP 代理和 SOCKS5 的 TCP 连接，不提供 UDP 转发。每个配置最多同时承载 64 条连接。满载时最多再等候 8 条连接，每条最多等待 500 毫秒，超时或队列已满会关闭新连接。HTTP 407 或 SOCKS5 拒绝免认证时仍可建立隧道，实际的代理凭据由使用代理的程序提供。回环端口可能被同一服务器上的其他本机用户访问，请只在可信服务器上共享代理。
+
+请确认服务器管理员允许通过 SSH 执行命令并共享代理。自动释放模式使用普通用户进程监听端口，不使用由 `AllowTcpForwarding` 管理的 SSH 原生转发。服务器的进程列表和审计记录中可能出现带 Base64 脚本的 `python3 -c` 命令。登录脚本应保持标准输出干净。
+
+助手每约 10 秒发起一次心跳，仅接受当前连接上本次心跳的有效回复。若 SSH 通道正常关闭，助手会提前退出。若端口已被其他程序或旧版标准隧道占用，客户端不会抢占或结束远端进程。自动释放仅负责回收自己持有的端口，不保证服务器立即清理底层 SSH 连接。失联期间中断的请求需由使用代理的应用重试。
+
+**自动释放和自动重连可分别使用。** 若还希望网络恢复后重新监听原端口，请开启该配置的「自动重连」。心跳优先发送，并限制在途数据量。已经写入 SSH 的字节仍需按顺序送达，极慢或完全阻塞的链路仍可能触发超时。完整测试步骤见[第三轮稳定性复核说明](docs/stability-0.1.4.md)。
+
+**共享前请核对本机代理。** 标准模式在指定端口探测失败时可能改用其他检测到的代理。HTTP 探测会请求代理连接 `example.com:443`。自动释放模式会接受 2xx 或 407 响应，普通网页服务也可能返回这些状态码。请确认端口对应的程序，并查看启动日志中的实际端口，避免将无关服务共享给服务器上的其他用户。
+
+## 断网或重启后恢复原端口
+
+标准模式下，Windows 突然掉电、切换网络或长时间断网时，服务器可能收不到断开通知。旧 SSH 会话仍在监听原端口，新隧道就会收到 `remote port forwarding failed`。其他程序占用端口或服务器限制转发也可能出现同样的错误。
+
+1. 在对应配置中开启 **自动重连**，使用密钥、可用的 SSH Agent 或已保存的密码。第一次使用新版时，手动启动要恢复的隧道。软件不会保留一次性密码用于重试。
+2. 若希望登录 Windows 后自动恢复，另在设置中开启 **开机自启动**。应用每次启动都会恢复上次运行或等待重连的合格隧道。恢复文件 `resume.json` 只记录配置 ID。手动停止、取消、删除、关闭自动重连或更改连接目标会清除相应的恢复记录。
+3. 短暂断网后，原连接仍可用时会继续使用。若 SSH 断开、网络或本地代理尚未就绪，软件会重试。若目标端口无法监听，配置行会显示 **等待远端端口**。前 3 次按配置间隔重试，之后每次翻倍，最长 60 秒。已设置更长间隔的配置保持原值。默认间隔依次为 10、10、10、20、40、60 秒，此后每分钟重试一次，直到成功或取消。
+4. 连接和认证时可以取消，其他配置可独立启动和停止。只有收到指定端口的监听确认后才显示已连接。启动期间连续 180 秒没有 SSH 输出时，会按网络中断处理。认证失败、主机密钥校验失败或服务器明确禁止转发时停止重试。软件不会自动结束远端进程或切换远端端口。
+5. 自动释放模式首次遇到端口占用后的 60 秒内，端口重试保持配置间隔。恢复或重连中助手偶发启动失败时，保留恢复记录并退避重试。首次手动启动发现助手不可用时会显示具体错误。自动释放模式不会依据远端命令的错误输出删除 SSH 密码。若密码已变更，请手动清除旧密码再输入新密码。
+
+Windows OpenSSH 建连时有时只返回 `ssh: connect to host … port 22: Unknown error`。软件会按网络故障处理。恢复上次隧道时，无法归类的 SSH 退出错误也会进入退避重试。开发者可运行[本机回环和桌面程序测试](docs/ssh-loopback.md)，复现端口冲突、断线及重新打开应用后的恢复。
+
+**标准模式下可选的服务器端清理设置**
+
+客户端的 `ServerAliveInterval` 只能帮助 Windows 发现连接失效。若服务器使用 OpenSSH，管理员可以在 `/etc/ssh/sshd_config` 末尾为隧道专用账号设置心跳。将 `sshnet_user` 替换为实际账号，注意该账号的其他 SSH 会话也会受到影响。
+
+```sshconfig
+Match User sshnet_user
+    ClientAliveInterval 15
+    ClientAliveCountMax 3
+```
+
+保留当前管理连接，用 `sudo sshd -t` 校验配置。可执行 `sudo sshd -T -C user=sshnet_user | grep '^clientalive'` 核对该账号的有效值。确认无误后按服务器的服务管理方式重新加载 SSH 服务，再建立新连接验证。按 [OpenSSH 手册](https://man.openbsd.org/sshd_config#ClientAliveCountMax)，新会话失联后通常约 45 秒会被断开，实际时间可能更长。
+
+重新加载配置不会立即清理已存在的旧会话。若端口持续不可用，可在 Linux 服务器上用 `sudo ss -ltnp 'sport = :27890'` 查看监听者，将 27890 换为实际远端端口。先确认会话归属，并检查服务器是否允许反向转发。仅凭端口号无法判断会话是否失效。
 
 ## 安装
 
@@ -258,6 +307,9 @@ git diff --check
 | [`docs/dev-start.md`](docs/dev-start.md) | 不安装应用，直接从源码启动 |
 | [`docs/package-build.md`](docs/package-build.md) | 本地 Windows 安装包构建教程 |
 | [`docs/smoke-test.md`](docs/smoke-test.md) | 发布前有限 smoke test |
+| [`docs/ssh-loopback.md`](docs/ssh-loopback.md) | 断网和启动恢复测试 |
+| [`docs/auto-release.md`](docs/auto-release.md) | 自动释放与代理转发测试 |
+| [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | 0.1.4 稳定性验证与限制 |
 
 ---
 

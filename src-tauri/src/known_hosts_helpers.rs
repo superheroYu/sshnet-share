@@ -156,44 +156,21 @@ pub(super) fn parse_known_host_key(line: &str) -> Option<KnownHostKeyInfo> {
 }
 
 pub(super) fn write_file_replace(path: &Path, raw: &str) -> Result<(), String> {
+    replace_file_contents(path, raw.as_bytes())
+        .map_err(|error| format!("保存文件失败 {}：{error}", path.display()))
+}
+
+// The last successful write must remain visible throughout a profile update.
+// Moving the old file away first can leave no profiles to restore after a crash.
+pub(super) fn replace_file_contents(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let file_name = path
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("sshnet-store");
     let tmp_path = path.with_file_name(format!("{file_name}.tmp"));
-    let backup_path = path.with_file_name(format!("{file_name}.bak"));
-
-    fs::write(&tmp_path, raw)
-        .map_err(|error| format!("写入临时文件失败 {}：{error}", tmp_path.display()))?;
-
-    if path.exists() {
-        if backup_path.exists() {
-            fs::remove_file(&backup_path)
-                .map_err(|error| format!("删除旧备份失败 {}：{error}", backup_path.display()))?;
-        }
-        fs::rename(path, &backup_path).map_err(|error| {
-            format!(
-                "备份旧文件失败 {} -> {}：{error}",
-                path.display(),
-                backup_path.display()
-            )
-        })?;
-    }
-
-    if let Err(error) = fs::rename(&tmp_path, path) {
-        if backup_path.exists() {
-            let _ = fs::rename(&backup_path, path);
-        }
-        return Err(format!(
-            "保存文件失败 {} -> {}：{error}",
-            tmp_path.display(),
-            path.display()
-        ));
-    }
-
-    if backup_path.exists() {
-        let _ = fs::remove_file(&backup_path);
-    }
-
-    Ok(())
+    let mut replacement = fs::File::create(&tmp_path)?;
+    replacement.write_all(bytes)?;
+    replacement.sync_all()?;
+    drop(replacement);
+    fs::rename(tmp_path, path)
 }

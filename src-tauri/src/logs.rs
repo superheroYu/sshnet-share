@@ -566,7 +566,9 @@ pub(super) fn spawn_output_reader<R>(
 {
     thread::spawn(move || {
         let reader = BufReader::new(stream);
-        for line in reader.lines().map_while(Result::ok) {
+        // A non-UTF-8 server banner must not hide the following forwarding reply.
+        for bytes in reader.split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&bytes);
             let trimmed = line.trim();
             if !trimmed.is_empty() {
                 if let Some(sender) = startup_sender.as_ref() {
@@ -613,30 +615,6 @@ pub(super) fn is_ssh_verbose_noise(line: &str) -> bool {
 pub(super) fn is_ssh_stderr_info_line(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.starts_with("OpenSSH_") || trimmed.starts_with("OpenSSH-for")
-}
-
-pub(super) fn tunnel_log_tail(
-    logs: &Arc<TunnelLogStore>,
-    profile_id: Option<&str>,
-    max_lines: usize,
-) -> Vec<String> {
-    let Ok(guard) = logs.buffer.lock() else {
-        return Vec::new();
-    };
-    let mut lines = guard
-        .entries
-        .iter()
-        .rev()
-        .filter(|entry| {
-            profile_id
-                .map(|profile_id| entry.profile_id.as_deref() == Some(profile_id))
-                .unwrap_or(true)
-        })
-        .take(max_lines)
-        .map(|entry| format!("[{}] {}", entry.level, entry.message))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    lines
 }
 
 pub(super) fn log_storage_size(log_dir: &Path) -> Result<(u64, usize), String> {

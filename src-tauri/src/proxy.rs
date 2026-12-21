@@ -1,5 +1,65 @@
 use super::*;
 
+// Auto-release only probes this exact loopback endpoint. Recognition of the
+// proxy protocol is sufficient: the remote application supplies its credentials.
+pub(super) fn validate_auto_proxy(profile: &Profile) -> Result<(), String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], profile.local_proxy_port));
+    let mut socket =
+        TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(|_| {
+            "自动释放模式无法连接指定的本地代理端口，请检查代理是否已启动。".to_string()
+        })?;
+    match auto_proxy_handshake(&mut socket, &profile.local_proxy_protocol) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("本地代理握手与所选协议不符，请核对代理端口和协议。".into()),
+        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            Err("本地代理握手超时，3 秒内未收到完整响应。".into())
+        }
+        Err(_) => Err("本地代理握手中断，请检查代理服务。".into()),
+    }
+}
+
+const HTTP_PROBE: &[u8] = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
+
+fn auto_proxy_handshake(socket: &mut TcpStream, protocol: &ProxyProtocol) -> std::io::Result<bool> {
+    let timeout = Duration::from_secs(3);
+    socket.set_write_timeout(Some(timeout))?;
+    socket.set_read_timeout(Some(timeout))?;
+    match protocol {
+        ProxyProtocol::Socks5 => {
+            socket.write_all(&[5, 1, 0])?;
+            let mut reply = [0; 2];
+            socket.read_exact(&mut reply)?;
+            // 0xff rejects the unauthenticated probe, not necessarily the actual client.
+            Ok(matches!(reply, [5, 0 | 2 | 0xff]))
+        }
+        ProxyProtocol::Http => {
+            socket.write_all(HTTP_PROBE)?;
+            let deadline = Instant::now() + timeout;
+            let mut bytes = [0; 512];
+            let mut used = 0;
+            while used < bytes.len() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                socket.set_read_timeout(Some(remaining))?;
+                let n = socket.read(&mut bytes[used..])?;
+                if n == 0 {
+                    break;
+                }
+                used += n;
+                if bytes[..used].contains(&b'\n') {
+                    break;
+                }
+            }
+            Ok(matches!(
+                http_connect_status(&bytes[..used]),
+                Some(200..=299 | 407)
+            ))
+        }
+    }
+}
+
 pub(super) fn resolve_local_proxy_for_tunnel(profile: &Profile) -> Result<Profile, String> {
     let direct_probe = probe_local_proxy_protocol(
         profile.local_proxy_port,
@@ -319,8 +379,7 @@ pub(super) fn probe_http_proxy(address: SocketAddr) -> bool {
         return false;
     };
 
-    let request = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n";
-    if stream.write_all(request).is_err() {
+    if stream.write_all(HTTP_PROBE).is_err() {
         return false;
     }
 
@@ -332,18 +391,65 @@ pub(super) fn probe_http_proxy(address: SocketAddr) -> bool {
 }
 
 pub(super) fn is_successful_http_connect_response(response: &[u8]) -> bool {
+    matches!(http_connect_status(response), Some(200..=299))
+}
+
+fn http_connect_status(response: &[u8]) -> Option<u16> {
     let raw = String::from_utf8_lossy(response);
-    let Some(status_line) = raw.lines().next() else {
-        return false;
-    };
+    let mut parts = raw.lines().next()?.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    parts.next()?.parse().ok()
+}
 
-    let mut parts = status_line.split_whitespace();
-    let Some(version) = parts.next() else {
-        return false;
-    };
-    let Some(status_code) = parts.next().and_then(|value| value.parse::<u16>().ok()) else {
-        return false;
-    };
+#[cfg(test)]
+mod auto_probe_tests {
+    use super::*;
 
-    version.starts_with("HTTP/") && (200..300).contains(&status_code)
+    fn probe(protocol: ProxyProtocol, fragments: &[&[u8]]) -> Result<(), String> {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let profile = Profile {
+            local_proxy_port: server.local_addr().unwrap().port(),
+            local_proxy_protocol: protocol,
+            ..default_profile()
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut stream, _) = server.accept().unwrap();
+                let request: &[u8] = match profile.local_proxy_protocol {
+                    ProxyProtocol::Http => HTTP_PROBE,
+                    ProxyProtocol::Socks5 => &[5, 1, 0],
+                };
+                let mut received = vec![0; request.len()];
+                stream.read_exact(&mut received).unwrap();
+                assert_eq!(received, request);
+                for part in fragments {
+                    stream.write_all(part).unwrap();
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+            validate_auto_proxy(&profile)
+        })
+    }
+
+    #[test]
+    fn challenge_is_a_valid_proxy_response_but_not_successful_authentication() {
+        assert!(probe(
+            ProxyProtocol::Http,
+            &[b"HTTP/1.1 4", b"07 Proxy Authentication Required\r\n"]
+        )
+        .is_ok());
+        assert!(!is_successful_http_connect_response(
+            b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+        ));
+        assert!(probe(ProxyProtocol::Socks5, &[&[5], &[0xff]]).is_ok());
+    }
+
+    #[test]
+    fn unrelated_services_are_not_exposed() {
+        assert!(probe(ProxyProtocol::Http, &[b"SSH-2.0-Other\r\n"]).is_err());
+        assert!(probe(ProxyProtocol::Socks5, &[&[4, 0]]).is_err());
+        assert!(probe(ProxyProtocol::Http, &[b"HTTP/1.1 404 Not Found\r\n"]).is_err());
+    }
 }

@@ -576,11 +576,6 @@ fn password_auth_uses_askpass_safe_ssh_options() {
 
     assert!(validate_auth_secret(&profile, None).is_err());
     assert!(validate_auth_secret(&profile, Some("secret")).is_ok());
-    assert_eq!(
-        ssh_startup_check_duration(&profile),
-        Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECONDS as u64)
-            + SSH_STARTUP_CHECK_PASSWORD_EXTRA
-    );
     assert!(args.iter().any(|arg| arg == "-v"));
     assert!(args
         .windows(2)
@@ -610,11 +605,402 @@ fn ssh_startup_signal_detects_auth_and_forward_success() {
         ssh_startup_signal(
             "debug1: remote forward success for: listen 127.0.0.1:12334, connect 127.0.0.1:2334"
         ),
-        Some(SshStartupSignal::RemoteForwardReady)
+        Some(SshStartupSignal::RemoteForwardReady(12334))
     );
     assert_eq!(
         ssh_startup_signal("Permission denied, please try again."),
         None
+    );
+}
+
+#[test]
+fn every_auth_method_waits_for_the_configured_remote_listener() {
+    let mut profile = default_profile();
+    for method in [AuthMethod::Key, AuthMethod::Agent, AuthMethod::Password] {
+        profile.auth_method = method;
+        let args = build_ssh_args(&profile, Path::new("known_hosts"));
+        for arg in [
+            "-v",
+            "ExitOnForwardFailure=yes",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+        ] {
+            assert_eq!(args.iter().filter(|s| s.as_str() == arg).count(), 1);
+        }
+    }
+
+    let mut output = SshStartupOutput::default();
+    for line in [
+        "Authenticated to example.com using publickey.",
+        "debug1: Remote connections from 127.0.0.1:27890 forwarded to local address 127.0.0.1:2334",
+        "debug1: remote forward success for: listen 127.0.0.1:2789, connect 127.0.0.1:2334",
+        "debug1: remote forward failure for: listen 127.0.0.1:27890, connect 127.0.0.1:2334",
+    ] {
+        output.observe(line.to_string(), 27890);
+        assert_eq!(output.signal, Some(SshStartupSignal::Authenticated));
+    }
+    output.observe(
+        "debug1: remote forward success for: listen 127.0.0.1:27890, connect 127.0.0.1:2334"
+            .to_string(),
+        27890,
+    );
+    assert_eq!(
+        output.signal,
+        Some(SshStartupSignal::RemoteForwardReady(27890))
+    );
+}
+
+#[test]
+fn remote_port_retry_requires_this_attempt_and_exact_port() {
+    let mut output = SshStartupOutput::default();
+    output.observe(
+        "Error: remote port forwarding failed for listen port 27890".into(),
+        27890,
+    );
+    assert_eq!(output.failure_kind(27890), StartFailureKind::RemotePort);
+    assert_eq!(output.failure_kind(2789), StartFailureKind::Permanent);
+    let mut next = SshStartupOutput::default();
+    next.observe(
+        "ssh: connect to host example.com port 22: Connection timed out".into(),
+        27890,
+    );
+    assert_eq!(next.failure_kind(27890), StartFailureKind::Network);
+    for error in [
+        "debug1: Remote: Server has disabled port forwarding.",
+        "administratively prohibited: open failed",
+        "Host key verification failed.",
+        "Permission denied (publickey,password).",
+    ] {
+        let mut attempt = SshStartupOutput::default();
+        attempt.observe(error.to_string(), 27890);
+        attempt.observe(
+            "Warning: remote port forwarding failed for listen port 27890".into(),
+            27890,
+        );
+        assert_eq!(attempt.failure_kind(27890), StartFailureKind::Permanent);
+    }
+}
+
+#[test]
+fn startup_retries_respect_auto_reconnect_and_do_not_reuse_one_time_passwords() {
+    let mut profile = default_profile();
+    let retry = |p: &Profile, supplied| {
+        next_reconnect_attempt(p, supplied, None, StartFailureKind::RemotePort)
+    };
+    assert!(retry(&profile, false).is_none());
+    profile.reconnect_enabled = true;
+    assert!(retry(&profile, false).is_some());
+    assert!(next_reconnect_attempt(&profile, false, None, StartFailureKind::Other).is_none());
+    assert!(next_reconnect_attempt(&profile, false, None, StartFailureKind::Network).is_some());
+    profile.auth_method = AuthMethod::Password;
+    assert!(retry(&profile, true).is_none());
+    profile.remember_ssh_password = true;
+    assert!(retry(&profile, true).is_none());
+    assert!(retry(&profile, false).is_some());
+}
+
+#[test]
+fn remote_stderr_cannot_erase_an_auto_release_password() {
+    let mut profile = Profile {
+        auth_method: AuthMethod::Password,
+        remember_ssh_password: true,
+        tunnel_mode: TunnelMode::AutoRelease,
+        ..default_profile()
+    };
+    let mut output = SshStartupOutput::default();
+    output.observe(
+        "user@host: Permission denied (publickey,password).".into(),
+        27890,
+    );
+    output.exit_code = Some(255);
+    assert!(!should_forget_saved_password(&profile, &output));
+    profile.tunnel_mode = TunnelMode::Standard;
+    assert!(should_forget_saved_password(&profile, &output));
+    for code in [None, Some(0), Some(1), Some(126), Some(127)] {
+        output.exit_code = code;
+        assert!(!should_forget_saved_password(&profile, &output));
+    }
+    output.exit_code = Some(255);
+    output.signal = Some(SshStartupSignal::Authenticated);
+    assert!(!should_forget_saved_password(&profile, &output));
+    for line in [
+        "sh: python3: Permission denied",
+        "PermissionError: [Errno 13] Permission denied",
+        "Load key mykey: access denied",
+        "ssh: connect to host local.test port 22: Permission denied",
+    ] {
+        let mut output = SshStartupOutput::default();
+        output.observe(line.into(), 27890);
+        output.exit_code = Some(255);
+        assert!(!should_forget_saved_password(&profile, &output), "{line}");
+    }
+}
+
+#[test]
+fn windows_connect_errors_are_retryable_before_authentication() {
+    let profile = Profile {
+        reconnect_enabled: true,
+        ..default_profile()
+    };
+    for message in [
+        "ssh: connect to host 192.0.2.1 port 22: Unknown error",
+        "ssh.exe: connect to host 2001:db8::1 port 2201: 未知错误",
+        "ssh: connect to host example.test port 22: Permission denied",
+    ] {
+        let mut output = SshStartupOutput::default();
+        output.observe(message.into(), profile.remote_proxy_port);
+        assert!(!ssh_logs_indicate_auth_failure(
+            &message.to_ascii_lowercase()
+        ));
+        let kind = output.failure_kind(profile.remote_proxy_port);
+        assert_eq!(kind, StartFailureKind::Network);
+        assert_eq!(
+            classify_ssh_failure(&output.recent_logs),
+            Some("SSH 连接失败：请检查网络、服务器地址和端口。")
+        );
+        for previous in [None, Some(ReconnectAttempt::RESTORE_START)] {
+            assert_eq!(
+                next_reconnect_attempt(&profile, false, previous, kind),
+                Some(ReconnectAttempt::FIRST_DISCONNECT)
+            );
+        }
+    }
+}
+
+#[test]
+fn restoring_retries_unclassified_ssh_exits_but_stops_on_permanent_failures() {
+    let profile = Profile {
+        reconnect_enabled: true,
+        ..default_profile()
+    };
+    let mut output = SshStartupOutput::default();
+    output.observe("Unknown error".into(), profile.remote_proxy_port);
+    let retry = |output: &SshStartupOutput| {
+        next_reconnect_attempt(
+            &profile,
+            false,
+            Some(ReconnectAttempt::RESTORE_START),
+            output.failure_kind(profile.remote_proxy_port),
+        )
+    };
+    assert_eq!(
+        output.failure_kind(profile.remote_proxy_port),
+        StartFailureKind::Other
+    );
+    assert_eq!(retry(&output), Some(ReconnectAttempt::FIRST_DISCONNECT));
+    for message in [
+        "Permission denied (publickey).",
+        "Host key verification failed.",
+        "administratively prohibited",
+    ] {
+        let mut permanent = SshStartupOutput::default();
+        permanent.observe(
+            "ssh: connect to host 192.0.2.1 port 22: Unknown error".into(),
+            profile.remote_proxy_port,
+        );
+        permanent.observe(message.into(), profile.remote_proxy_port);
+        assert!(retry(&permanent).is_none());
+    }
+}
+
+#[test]
+fn network_outages_do_not_reset_or_limit_port_recovery() {
+    let mut profile = default_profile();
+    profile.reconnect_enabled = true;
+    let retry = |previous, kind| next_reconnect_attempt(&profile, false, previous, kind);
+    let mut current = Some(ReconnectAttempt::FIRST_DISCONNECT);
+    for n in 1..=100 {
+        let port = retry(current, StartFailureKind::RemotePort).expect("wait for old session");
+        assert!(port.waiting_for_port);
+        assert_eq!(port.port_retries, n);
+        let offline = retry(Some(port), StartFailureKind::Network).expect("network interrupted");
+        assert!(!offline.waiting_for_port);
+        assert_eq!(offline.port_retries, n);
+        current = Some(offline);
+    }
+    assert!(retry(current, StartFailureKind::RemotePort).is_some());
+    assert!(retry(current, StartFailureKind::Permanent).is_none());
+}
+
+#[test]
+fn silent_handshake_is_retryable_without_a_short_authentication_deadline() {
+    let (_tx, rx) = mpsc::channel();
+    let mut output = SshStartupOutput::default();
+    let result = wait_for_ssh_forward(27890, rx, &mut output, Duration::ZERO, || Ok(None));
+    assert!(result.is_err());
+    assert_eq!(output.failure_kind(27890), StartFailureKind::Network);
+}
+
+#[test]
+fn slow_authentication_can_be_cancelled_without_blocking_another_profile() {
+    let manager = Arc::new(TunnelManager::default());
+    let mut profile = default_profile();
+    profile.auth_method = AuthMethod::Password;
+    let id = profile.id.clone();
+    assert_eq!(
+        register_start(&manager, &profile, 1).unwrap().status,
+        "authenticating"
+    );
+    let (sender, receiver) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let worker_manager = Arc::clone(&manager);
+    let worker_id = id.clone();
+    let worker = thread::spawn(move || {
+        let mut output = SshStartupOutput::default();
+        wait_for_ssh_forward(
+            27890,
+            receiver,
+            &mut output,
+            SSH_STARTUP_IDLE_TIMEOUT,
+            || {
+                if pending_status(&worker_manager, &worker_id)?.is_none() {
+                    return Err("cancelled".into());
+                }
+                let _ = ready.send(());
+                Ok(None)
+            },
+        )
+    });
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let _guard = manager.lifecycle.try_lock().unwrap();
+    let other = Profile {
+        id: "other".into(),
+        ..default_profile()
+    };
+    assert_eq!(
+        register_start(&manager, &other, 1).unwrap().status,
+        "connecting"
+    );
+    cancel_pending_start(&manager, &id).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap_err(), "cancelled");
+    drop(sender);
+    register_start(&manager, &profile, 2).unwrap();
+    assert!(spawn_pending_ssh(&manager, &id, 1, hidden_command("ssh"), None).is_err());
+    assert!(pending_status(&manager, &other.id).unwrap().is_some());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Run via tests/ssh_loopback.py with an isolated local SSH server"]
+fn loopback_retry_cycle() {
+    let manager = TunnelManager::default();
+    let profile = Profile {
+        ssh_host: "127.0.0.1".into(),
+        ssh_user: "sshnet_local_fixture".into(),
+        ssh_port: env::var("SSHNET_TEST_PORT").unwrap().parse().unwrap(),
+        remote_proxy_port: env::var("SSHNET_TEST_FORWARD_PORT")
+            .unwrap()
+            .parse()
+            .unwrap(),
+        private_key_path: env::var("SSHNET_TEST_KEY").unwrap(),
+        reconnect_enabled: true,
+        reconnect_interval_seconds: 3,
+        ..default_profile()
+    };
+    let hosts = PathBuf::from(env::var("SSHNET_TEST_HOSTS").unwrap());
+    let id = &profile.id;
+    let mut previous = None;
+    for generation in 1..=4 {
+        if previous.is_some() {
+            thread::sleep(Duration::from_secs(
+                profile.reconnect_interval_seconds.into(),
+            ));
+        }
+        let mut command = hidden_command("ssh.exe");
+        command
+            .args([
+                "-F",
+                "NUL",
+                "-o",
+                "IdentityAgent=none",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "GlobalKnownHostsFile=none",
+                "-o",
+                "ForwardAgent=no",
+            ])
+            .args(build_ssh_args(&profile, &hosts));
+        register_start(&manager, &profile, generation).unwrap();
+        let stderr = spawn_pending_ssh(&manager, id, generation, command, None).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for bytes in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                let _ = tx.send(String::from_utf8_lossy(&bytes).trim().to_string());
+            }
+        });
+        let mut output = SshStartupOutput::default();
+        let result = wait_for_ssh_forward(
+            profile.remote_proxy_port,
+            rx,
+            &mut output,
+            SSH_STARTUP_IDLE_TIMEOUT,
+            || poll_start(&manager, id, generation),
+        );
+        if generation == 1 || generation == 3 {
+            let kind = output.failure_kind(profile.remote_proxy_port);
+            assert!(result.is_err());
+            assert_eq!(kind, StartFailureKind::RemotePort, "{result:?}");
+            previous = next_reconnect_attempt(&profile, false, previous, kind);
+            assert!(previous.unwrap().waiting_for_port);
+        } else {
+            result.unwrap();
+            assert_eq!(
+                output.signal,
+                Some(SshStartupSignal::RemoteForwardReady(
+                    profile.remote_proxy_port
+                ))
+            );
+            if generation == 2 {
+                let start = Instant::now();
+                while poll_start(&manager, id, generation).unwrap().is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(90));
+                    thread::sleep(Duration::from_millis(50));
+                }
+                println!(
+                    "OpenSSH detected the interruption after {:?}",
+                    start.elapsed()
+                );
+                previous = Some(ReconnectAttempt::FIRST_DISCONNECT);
+            }
+        }
+        cancel_pending_start(&manager, id).unwrap();
+        assert!(pending_status(&manager, id).unwrap().is_none());
+        reader.join().unwrap();
+    }
+}
+
+#[test]
+fn pending_port_retry_is_visible_and_cancellable() {
+    let manager = TunnelManager::default();
+    let mut profile = default_profile();
+    profile.reconnect_enabled = true;
+    profile.last_connected_at = Some(42);
+    let generation = reconnect_generation(&manager, &profile.id).unwrap();
+    let attempt =
+        next_reconnect_attempt(&profile, false, None, StartFailureKind::RemotePort).unwrap();
+    manager.reconnects.lock().unwrap().insert(
+        profile.id.clone(),
+        ReconnectTask {
+            profile: profile.clone(),
+            attempt,
+            generation,
+            next_attempt_at: Instant::now(),
+        },
+    );
+    let status = reconnect_status(&manager, &profile.id).unwrap().unwrap();
+    assert_eq!(status.status, "reconnecting");
+    assert_eq!(
+        status.detail,
+        "远端端口 27890 暂不可用，将在 1 秒后第 1 次重试。"
+    );
+    assert_eq!(status.last_connected_at, Some(42));
+    assert!(status.pid.is_none());
+    cancel_reconnect_for_profile(&manager, &profile.id).unwrap();
+    assert!(reconnect_status(&manager, &profile.id).unwrap().is_none());
+    assert_ne!(
+        reconnect_generation(&manager, &profile.id).unwrap(),
+        generation
     );
 }
 
@@ -709,7 +1095,7 @@ fn classify_ssh_failure_produces_actionable_messages() {
         vec!["Warning: remote port forwarding failed for listen port 12334".to_string()];
     assert_eq!(
         classify_ssh_failure(&forwarding_logs),
-        Some("SSH 反向隧道建立失败：远端端口可能已被占用，请换一个端口或先在服务器上释放该端口。")
+        Some("SSH 反向隧道建立失败：远端端口可能仍被旧 SSH 会话占用，或服务器限制了转发。请稍后重试，持续失败时请检查端口和 sshd 配置。")
     );
 
     let prohibited_logs = vec!["administratively prohibited: open failed".to_string()];
@@ -957,7 +1343,7 @@ fn cancel_all_reconnect_tasks_returns_pending_profiles() {
             profile.id.clone(),
             ReconnectTask {
                 profile,
-                attempt: 2,
+                attempt: ReconnectAttempt::FIRST_DISCONNECT,
                 generation: 1,
                 next_attempt_at: Instant::now() + Duration::from_secs(10),
             },

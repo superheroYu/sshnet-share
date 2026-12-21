@@ -1,5 +1,6 @@
 export type CheckStatus = "ready" | "warning" | "pending" | "error";
 export type ProxyProtocol = "http" | "socks5";
+export type TunnelMode = "standard" | "autoRelease";
 export type AuthMethod = "key" | "agent" | "password";
 export type SectionKey = "profiles" | "connections" | "logs" | "settings";
 export type EditorTab = "general" | "advanced";
@@ -46,6 +47,7 @@ export interface LocalProxyDiscoveryResult {
 }
 
 export interface TunnelStatus {
+  tunnelMode?: TunnelMode | null;
   status:
     | "connecting"
     | "authenticating"
@@ -59,21 +61,15 @@ export interface TunnelStatus {
   lastConnectedAt?: number | null;
 }
 
-export const TRANSIENT_TUNNEL_STATUS_HOLD_MS = 30_000;
 export const FAILED_TUNNEL_STATUS_HOLD_MS = 8_000;
 
-export function isProtectedTunnelStatus(status: TunnelStatus["status"] | undefined) {
+export function isStoppableTunnelStatus(status: TunnelStatus["status"] | undefined) {
   return (
-    status === "connecting" ||
-    status === "authenticating" ||
-    status === "stopping" ||
+    status === "running" ||
     status === "reconnecting" ||
-    status === "failed"
+    status === "connecting" ||
+    status === "authenticating"
   );
-}
-
-export function isTerminalTunnelStatus(status: TunnelStatus["status"] | undefined) {
-  return status === "running" || status === "stopped" || status === "failed";
 }
 
 export interface TunnelLogEntry {
@@ -193,6 +189,7 @@ export interface Profile {
   localProxyHost: "127.0.0.1";
   localProxyPort: number;
   localProxyProtocol: ProxyProtocol;
+  tunnelMode?: TunnelMode;
   sshHost: string;
   sshPort: number;
   sshUser: string;

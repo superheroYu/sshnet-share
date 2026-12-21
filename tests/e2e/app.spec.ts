@@ -10,6 +10,7 @@ interface Profile {
   localProxyHost: "127.0.0.1";
   localProxyPort: number;
   localProxyProtocol: ProxyProtocol;
+  tunnelMode?: "standard" | "autoRelease";
   sshHost: string;
   sshPort: number;
   sshUser: string;
@@ -39,6 +40,10 @@ declare global {
     __SSHNET_TEST_CONTROLS__?: {
       holdStart?: boolean;
       holdStop?: boolean;
+      holdPoll?: boolean;
+      releasePoll?: () => void;
+      startInBackground?: boolean;
+      remotePortRetry?: string;
       releaseStart?: () => void;
       releaseStop?: () => void;
       hostKeyTrustAction?: "new" | "unchanged" | "replace";
@@ -113,7 +118,7 @@ async function installTauriMock(page: Page) {
       }
     };
     window.__SSHNET_TEST_CONTROLS__!.emitTauriEvent = emitTauriEvent;
-    const waitForTestHold = (holdKey: "holdStart" | "holdStop", releaseKey: "releaseStart" | "releaseStop") =>
+    const waitForTestHold = (holdKey: "holdStart" | "holdStop" | "holdPoll", releaseKey: "releaseStart" | "releaseStop" | "releasePoll") =>
       new Promise<void>((resolve) => {
         const controls = window.__SSHNET_TEST_CONTROLS__;
         if (!controls?.[holdKey]) {
@@ -226,12 +231,17 @@ async function installTauriMock(page: Page) {
                 identityFile: "C:\\Users\\user\\.ssh\\config_key",
               },
             ];
-          case "get_tunnel_status":
-            return state.statuses[String(args.profileId)] ?? {
+          case "get_tunnel_status": {
+            const snapshot = state.statuses[String(args.profileId)] ?? {
               status: "stopped",
               detail: "隧道未启动。",
               pid: null,
             };
+            if (args.profileId === "profile-office") {
+              await waitForTestHold("holdPoll", "releasePoll");
+            }
+            return snapshot;
+          }
           case "get_tunnel_logs":
             return clone(state.logs);
           case "get_app_events":
@@ -363,12 +373,27 @@ async function installTauriMock(page: Page) {
                 throw new Error("password auth requires an authSecret");
               }
             }
+            const launching = {
+              status: target.authMethod === "password" ? "authenticating" : "connecting",
+              detail: "starting",
+              pid: null,
+            };
+            state.statuses[target.id] = launching;
             await waitForTestHold("holdStart", "releaseStart");
+            if (window.__SSHNET_TEST_CONTROLS__?.startInBackground || state.statuses[target.id] !== launching) {
+              return launching;
+            }
+            const retry = window.__SSHNET_TEST_CONTROLS__?.remotePortRetry;
+            if (retry) {
+              state.statuses[target.id] = { status: "reconnecting", detail: retry, pid: null };
+              return state.statuses[target.id];
+            }
             if (target.authMethod === "password" && target.rememberSshPassword && args.authSecret) {
               state.savedPasswords.add(target.id);
             }
             state.statuses[target.id] = {
               status: "running",
+              tunnelMode: target.tunnelMode ?? "standard",
               detail: `${target.name} SSH 反向隧道已启动，pid=42`,
               pid: 42,
               lastConnectedAt: Date.now() - 84_000,
@@ -637,7 +662,7 @@ test("configures silent launch at startup", async ({ page }) => {
   const startRow = behaviorSection.locator(".settings-toggle-row").nth(0);
   const silentRow = behaviorSection.locator(".settings-toggle-row").nth(1);
 
-  await expect(startRow).toContainText("开机自启动");
+  await expect(startRow).toContainText("恢复符合自动重连条件的隧道");
   await expect(silentRow).toContainText("开机静默启动");
   await expect(silentRow).toContainText("只保留托盘入口");
   const silentSwitch = silentRow.locator(".switch-button");
@@ -900,6 +925,8 @@ test("applies default settings to newly created profiles", async ({ page }) => {
   await page.getByLabel("默认认证方式").selectOption("agent");
   await page.getByLabel("默认连接超时").fill("12");
   await page.getByRole("switch", { name: /默认启用自动重连/ }).click();
+  await expect(page.getByText(/手动停止的隧道不会恢复/)).toBeVisible();
+  await expect(page.getByText(/前 3 次按设定间隔重试/)).toContainText("超过 60 秒时保持不变");
   await page.getByLabel("默认重连间隔").fill("18");
   await page.getByLabel("默认 NO_PROXY").fill("localhost,10.0.0.0/8");
 
@@ -908,6 +935,7 @@ test("applies default settings to newly created profiles", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name: "编辑配置" })).toBeVisible();
   await expect(page.getByLabel("本地端口")).toHaveValue("3456");
+  await expect(page.getByRole("button", { name: "标准" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("SSH 端口", { exact: true })).toHaveValue("2022");
   await expect(page.getByLabel("远端端口")).toBeVisible();
 
@@ -1223,6 +1251,112 @@ test("changes the row action from start to stop while a profile is running", asy
   await expect(page.getByRole("button", { name: "启动该配置" }).first()).toBeVisible();
 });
 
+test("keeps legacy profiles standard and saves auto-release only for the selected profile", async ({ page }) => {
+  await profileName(page, "Office Proxy").click();
+  const modes = page.getByRole("group", { name: "隧道模式" });
+  await expect(modes.getByRole("button", { name: "标准" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "高级选项" }).click();
+  await expect(page.locator(".preview-block pre").first()).toContainText("ssh -N -T");
+  await expect(page.locator(".preview-block pre").first()).toContainText("-R 127.0.0.1:27890");
+  await expect(page.getByRole("button", { name: "复制 SSH" })).toBeVisible();
+
+  await page.getByRole("button", { name: "常规" }).click();
+  await modes.getByRole("button", { name: "自动释放" }).click();
+  await expect(modes.getByRole("button", { name: "自动释放" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#tunnel-mode-help")).toContainText("python3（3.8+）");
+  await expect(page.locator("#tunnel-mode-help")).toContainText("60 秒");
+  await expect(page.locator("#tunnel-mode-help")).toContainText("无需 root");
+  await expect(page.locator(".editor-panel")).toContainText("HTTP 代理 127.0.0.1:2334");
+  await expect(page.locator("#tunnel-mode-help")).toContainText("高级选项中开启自动重连");
+  await page.getByRole("button", { name: "高级选项" }).click();
+  await expect(page.getByRole("button", { name: "复制 SSH" })).toHaveCount(0);
+  await expect(page.locator(".editor-panel")).toContainText("内置 Python 助手");
+  await expect(page.locator(".editor-panel")).not.toContainText("-R 127.0.0.1");
+  await expect(page.locator(".preview-block pre")).toContainText("export HTTP_PROXY=http://127.0.0.1:27890");
+  await expect(page.getByRole("button", { name: "复制代理" })).toBeVisible();
+  await page.getByRole("switch", { name: "自动重连" }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => page.evaluate(() =>
+    window.__SSHNET_TEST_CONTROLS__?.lastSavedProfiles?.map((item) => item.tunnelMode ?? "standard"),
+  )).toEqual(["autoRelease", "standard"]);
+  await page.getByRole("button", { name: "常规" }).click();
+  await expect(page.locator("#tunnel-mode-help")).toContainText("已开启自动重连");
+  await page.getByRole("button", { name: "启动该配置" }).first().click();
+  await page.getByRole("button", { name: "活动连接" }).click();
+  await profileName(page, "Office Proxy").click();
+  const panel = page.locator(".connection-details-panel");
+  await expect(panel).toContainText("自动释放");
+  await expect(panel.getByRole("button", { name: "复制 SSH 命令" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "复制服务器代理命令" })).toBeVisible();
+});
+
+test("shows the actual tunnel mode until a running profile is restarted", async ({ page }) => {
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: /English/ }).click();
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  await row.getByRole("button", { name: "Start this profile" }).click();
+  await expect(row.locator(".name-cell")).toContainText("Standard");
+  await profileName(page, "Office Proxy").click();
+  const modes = page.getByRole("group", { name: "Tunnel mode" });
+  await modes.getByRole("button", { name: "Auto-release" }).click();
+  await expect(page.locator("#tunnel-mode-help")).toContainText("60 seconds");
+  await expect(page.locator("#tunnel-mode-help")).toContainText("python3 (3.8+)");
+  await expect(page.locator(".mode-change-notice")).toContainText("still uses Standard");
+  await expect(page.locator(".mode-change-notice")).toBeInViewport();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".editor-header")).toContainText("Profile synced");
+  await expect(row.locator(".name-cell")).toContainText("Standard");
+  await expect(page.locator(".mode-change-notice")).toContainText("stop and start");
+  await row.getByRole("button", { name: "Stop this profile" }).click();
+  await row.getByRole("button", { name: "Start this profile" }).click();
+  await expect(row.locator(".status-cell")).toHaveClass(/running/);
+  await expect(row.locator(".name-cell")).toContainText("Auto-release");
+  await expect(page.locator(".mode-change-notice")).toHaveCount(0);
+  await modes.getByRole("button", { name: "Standard" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".mode-change-notice")).toContainText("still uses Auto-release");
+  await page.getByRole("button", { name: "Advanced" }).click();
+  await expect(page.locator(".mode-change-notice")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Copy SSH" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Connections", exact: true }).click();
+  await profileName(page, "Office Proxy").click();
+  const panel = page.locator(".connection-details-panel");
+  await expect(panel).toContainText("still uses Auto-release");
+  await expect(panel.getByRole("button", { name: "Copy SSH command" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Copy server proxy command" })).toBeVisible();
+});
+
+test("translates auto-release failures and retains the original error", async ({ page }) => {
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: /English/ }).click();
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  for (const [source, expected] of [
+    ["自动释放模式需要服务器允许执行命令，并提供 Python 3.8 或更高版本的 python3。", "Python 3.8 or later"],
+    ["自动释放模式无法绑定远端端口，请检查端口和账号权限。", "could not bind the remote port"],
+    ["自动释放模式的远端端口已被占用，未中断现有连接。", "Existing connections were left intact"],
+    ["自动释放模式未收到有效的心跳，正在关闭本次连接。", "valid heartbeat"],
+    ["自动释放模式启动时 SSH 连接已中断。", "SSH connection dropped"],
+    ["自动释放模式要求配置的本地代理端口和协议可用。", "configured protocol"],
+    ["自动释放助手返回的启动数据无效。请检查远端 shell 启动脚本是否向标准输出写入了额外内容。", "standard output"],
+    ["自动释放助手启动失败，请检查远端 Python 环境和账号权限。", "remote Python environment"],
+    ["自动释放模式无法连接指定的本地代理端口，请检查代理是否已启动。", "configured local proxy port"],
+    ["本地代理握手与所选协议不符，请核对代理端口和协议。", "selected protocol"],
+    ["本地代理握手超时，3 秒内未收到完整响应。", "within 3 seconds"],
+    ["本地代理握手中断，请检查代理服务。", "handshake was interrupted"],
+  ]) {
+    await page.evaluate((message) => {
+      const controls = window.__SSHNET_TEST_CONTROLS__!;
+      const status = { status: "failed", detail: message + " 原始错误：test", pid: null };
+      controls.setTunnelStatus?.("profile-office", status);
+      controls.emitTauriEvent?.("sshnet-status-changed", { profileId: "profile-office", status });
+    }, source);
+    await expect(row.locator(".status-cell")).toContainText(expected);
+    await expect(row.locator(".status-cell")).toContainText("Original error: test");
+  }
+});
+
 test("opens connection details panel instead of editor when clicking a running tunnel", async ({ page }) => {
   await page.getByRole("button", { name: "启动该配置" }).first().click();
   await expect(page.getByRole("button", { name: "停止该配置" })).toBeVisible();
@@ -1425,6 +1559,152 @@ test("shows connecting and stopping lifecycle states", async ({ page }) => {
   await page.evaluate(() => window.__SSHNET_TEST_CONTROLS__!.releaseStop?.());
   await expect(page.getByRole("button", { name: "启动该配置" }).first()).toBeVisible();
 });
+
+test("cancels a pending start without blocking another profile or accepting a stale reply", async ({ page }) => {
+  const office = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  const home = page.locator(".table-row", { has: profileName(page, "Home Lab") });
+  await page.evaluate(() => { window.__SSHNET_TEST_CONTROLS__!.holdStart = true; });
+  await office.getByRole("button", { name: "启动该配置" }).click();
+  await expect(office.getByRole("button", { name: "取消连接" })).toBeEnabled();
+  await page.evaluate(() => { window.__SSHNET_TEST_CONTROLS__!.holdStart = false; });
+  await home.getByRole("button", { name: "启动该配置" }).click();
+  await expect(home.locator(".status-cell")).toHaveClass(/running/);
+  await office.getByRole("button", { name: "取消连接" }).click();
+  await expect(office.locator(".status-cell")).toHaveClass(/stopped/);
+  await page.evaluate(() => window.__SSHNET_TEST_CONTROLS__!.releaseStart?.());
+  await expect(office.getByRole("button", { name: "启动该配置" })).toBeEnabled();
+  await expect(home.locator(".status-cell")).toHaveClass(/running/);
+});
+
+test("can cancel background password authentication", async ({ page }) => {
+  await page.evaluate(() => { window.__SSHNET_TEST_CONTROLS__!.startInBackground = true; });
+  const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  await profileName(page, "Office Proxy").click();
+  await page.getByRole("button", { name: "高级选项" }).click();
+  await page.getByLabel("SSH 认证方式").selectOption("password");
+  await row.getByRole("button", { name: "启动该配置" }).click();
+  await page.getByLabel("SSH 密码", { exact: true }).fill("one-time-password");
+  await page.getByRole("button", { name: "启动隧道" }).click();
+  await expect(row.locator(".status-cell")).toHaveClass(/authenticating/);
+  await row.getByRole("button", { name: "取消连接" }).click();
+  await expect(row.locator(".status-cell")).toHaveClass(/stopped/);
+});
+
+test("keeps a newer reconnect event when a background connection poll returns late", async ({ page }) => {
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: /English/ }).click();
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  const cell = row.locator(".status-cell");
+  await page.evaluate(() => { window.__SSHNET_TEST_CONTROLS__!.startInBackground = true; });
+  await row.getByRole("button", { name: "Start this profile" }).click();
+  await expect(row.getByRole("button", { name: "Cancel connection" })).toBeEnabled();
+  await page.evaluate(() => { window.__SSHNET_TEST_CONTROLS__!.holdPoll = true; });
+  await page.waitForFunction(() => !!window.__SSHNET_TEST_CONTROLS__?.releasePoll);
+  await page.evaluate(() => {
+    const controls = window.__SSHNET_TEST_CONTROLS__!;
+    const status = {
+      status: "reconnecting",
+      detail: "Office Proxy 已断开，将在 120 秒后第 4 次重连。",
+      pid: null,
+    };
+    controls.setTunnelStatus?.("profile-office", status);
+    controls.emitTauriEvent?.("sshnet-status-changed", { profileId: "profile-office", status });
+    controls.releasePoll?.();
+  });
+  await expect(cell).toHaveAttribute("title", "Office Proxy disconnected. Retry 4 in 120 s.");
+  await expect(cell).toContainText("Retry in 120 s");
+  await page.evaluate(() => {
+    const controls = window.__SSHNET_TEST_CONTROLS__!;
+    const status = { status: "running", pid: 82, detail: "running", lastConnectedAt: Date.now() };
+    controls.setTunnelStatus?.("profile-office", status);
+    controls.emitTauriEvent?.("sshnet-status-changed", { profileId: "profile-office", status });
+  });
+  await expect(row.getByRole("button", { name: "Stop this profile" })).toBeEnabled();
+  await expect(cell).toContainText("pid 82");
+});
+
+test("shows a remote port retry in both languages and lets the user cancel it", async ({ page }) => {
+  const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  const cell = row.locator(".status-cell");
+  const detail = "远端端口 27890 暂不可用，将在 10 秒后第 1 次重试。";
+  await page.evaluate((message) => {
+    window.__SSHNET_TEST_CONTROLS__!.remotePortRetry = message;
+  }, detail);
+  await row.getByRole("button", { name: "启动该配置" }).click();
+  await expect(cell).toContainText("等待远端端口");
+  await expect(cell).toHaveAttribute("title", detail);
+  await expect(row.getByRole("button", { name: "取消重连" })).toBeEnabled();
+  await expect(page.locator(".table-footer")).toContainText("活动连接：0 个");
+
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: /English/ }).click();
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  await page.evaluate(() => {
+    const status = {
+      status: "reconnecting",
+      detail: "远端端口 27890 暂不可用，将在 60 秒后第 21 次重试。",
+      pid: null,
+    };
+    const controls = window.__SSHNET_TEST_CONTROLS__!;
+    controls.setTunnelStatus?.("profile-office", status);
+    controls.emitTauriEvent?.("sshnet-status-changed", { profileId: "profile-office", status });
+  });
+  await expect(cell).toContainText("Waiting for port");
+  await expect(cell).toHaveAttribute("title", "Remote port 27890 is unavailable. Retry 21 in 60 s.");
+  await row.getByRole("button", { name: "Cancel reconnect" }).click();
+  await expect(cell).toHaveClass(/stopped/);
+  await expect(row.getByRole("button", { name: "Start this profile" })).toBeEnabled();
+});
+
+test("keeps the failure detail if a start acknowledgement arrives after a failure event", async ({ page }) => {
+  const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+  await page.evaluate(() => { window.__SSHNET_TEST_CONTROLS__!.holdStart = true; });
+  await row.getByRole("button", { name: "启动该配置" }).click();
+  await expect(row.getByRole("button", { name: "取消连接" })).toBeEnabled();
+  await page.evaluate(() => {
+    const controls = window.__SSHNET_TEST_CONTROLS__!;
+    const status = {
+      status: "failed",
+      detail: "SSH 反向隧道建立失败：远端端口可能仍被旧 SSH 会话占用，或服务器限制了转发。请稍后重试，持续失败时请检查端口和 sshd 配置。",
+      pid: null,
+    };
+    controls.setTunnelStatus?.("profile-office", status);
+    controls.emitTauriEvent?.("sshnet-status-changed", { profileId: "profile-office", status });
+    controls.releaseStart?.();
+  });
+  await expect(row.locator(".status-cell")).toHaveClass(/failed/);
+  await expect(row.locator(".status-cell")).toHaveAttribute("title", /旧 SSH 会话/);
+  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("button", { name: /English/ }).click();
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  await expect(row.locator(".status-cell")).toHaveAttribute("title", /previous SSH session/);
+  await expect(row.getByRole("button", { name: "Start this profile" })).toBeEnabled();
+});
+
+for (const stage of ["remote port retry", "background start"]) {
+  test(`stops a pending ${stage} before deleting its profile`, async ({ page }) => {
+    const row = page.locator(".table-row", { has: profileName(page, "Office Proxy") });
+    await page.evaluate((retry) => {
+      const controls = window.__SSHNET_TEST_CONTROLS__!;
+      if (retry) {
+        controls.remotePortRetry = "远端端口 27890 暂不可用，将在 10 秒后第 1 次重试。";
+      } else {
+        controls.startInBackground = true;
+      }
+      controls.holdStop = true;
+    }, stage === "remote port retry");
+    await row.getByRole("button", { name: "启动该配置" }).click();
+    await expect(row.getByRole("button", { name: /取消连接|取消重连/ })).toBeEnabled();
+    await row.getByRole("button", { name: "选择 Office Proxy" }).click();
+    await page.getByRole("button", { name: "删除", exact: true }).click();
+    await page.getByRole("button", { name: "删除配置" }).click();
+    await expect(row.locator(".status-cell")).toHaveClass(/stopping/);
+    await page.evaluate(() => window.__SSHNET_TEST_CONTROLS__!.releaseStop?.());
+    await expect(row).toBeHidden();
+    await expect(profileName(page, "Home Lab")).toBeVisible();
+  });
+}
 
 test("lets terminal poll status replace a transient hold", async ({ page }) => {
   const officeRow = page.locator(".table-row", {

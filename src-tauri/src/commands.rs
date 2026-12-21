@@ -61,15 +61,20 @@ pub(super) fn save_profiles(
     state: State<TunnelManager>,
     profiles: Vec<Profile>,
 ) -> Result<Vec<Profile>, String> {
+    let _lifecycle = state
+        .lifecycle
+        .lock()
+        .map_err(|_| "隧道生命周期锁已损坏".to_string())?;
     let _store_guard = state
         .store_lock
         .lock()
         .map_err(|_| "配置存储锁已损坏".to_string())?;
-    save_profiles_inner(&app, profiles)
+    save_profiles_inner(&app, state.inner(), profiles)
 }
 
 pub(super) fn save_profiles_inner(
     app: &AppHandle,
+    manager: &TunnelManager,
     mut profiles: Vec<Profile>,
 ) -> Result<Vec<Profile>, String> {
     let previous_profiles = load_profiles_inner(app).unwrap_or_default();
@@ -85,7 +90,9 @@ pub(super) fn save_profiles_inner(
 
     let raw = serde_json::to_string_pretty(&profiles)
         .map_err(|error| format!("序列化配置失败：{error}"))?;
+    prune_resume_profiles(app, manager, &previous_profiles, &profiles);
     write_file_replace(&path, &raw)?;
+    reconcile_tunnels_after_save(app, manager, &previous_profiles, &profiles)?;
     cleanup_saved_passwords_after_profile_save(&previous_profiles, &profiles)?;
 
     Ok(profiles)
@@ -113,6 +120,10 @@ pub(super) fn save_profile_inner(
     manager: &TunnelManager,
     profile: Profile,
 ) -> Result<Profile, String> {
+    let _lifecycle = manager
+        .lifecycle
+        .lock()
+        .map_err(|_| "隧道生命周期锁已损坏".to_string())?;
     let _store_guard = manager
         .store_lock
         .lock()
@@ -125,7 +136,7 @@ pub(super) fn save_profile_inner(
     } else {
         profiles.push(profile.clone());
     }
-    let saved = save_profiles_inner(app, profiles)?;
+    let saved = save_profiles_inner(app, manager, profiles)?;
     Ok(saved
         .into_iter()
         .find(|item| item.id == requested_id)

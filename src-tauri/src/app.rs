@@ -72,10 +72,9 @@ const STATUS_CHANGED_EVENT: &str = "sshnet-status-changed";
 const LOG_ENTRY_EVENT: &str = "sshnet-log-entry";
 const ASKPASS_BROKER_TIMEOUT: Duration = Duration::from_secs(90);
 const ASKPASS_IO_TIMEOUT: Duration = Duration::from_secs(5);
-const SSH_STARTUP_CHECK_DEFAULT: Duration = Duration::from_millis(450);
-const SSH_STARTUP_CHECK_PASSWORD_EXTRA: Duration = Duration::from_secs(5);
 const SSH_STARTUP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
-const SSH_OUTPUT_FLUSH_DELAY: Duration = Duration::from_millis(80);
+const SSH_STARTUP_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const SSH_OUTPUT_FLUSH_DELAY: Duration = Duration::from_millis(750);
 
 pub(super) fn hidden_command(program: &str) -> Command {
     let mut command = Command::new(program);
@@ -99,6 +98,14 @@ struct EnvironmentCheck {
     detail: String,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum TunnelMode {
+    #[default]
+    Standard,
+    AutoRelease,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
@@ -108,6 +115,8 @@ struct Profile {
     schema_version: u16,
     #[serde(default = "default_profile_name")]
     name: String,
+    #[serde(default)]
+    tunnel_mode: TunnelMode,
     #[serde(default = "default_local_proxy_host")]
     local_proxy_host: String,
     #[serde(default = "default_local_proxy_port")]
@@ -177,10 +186,13 @@ struct ProxyPortCandidate {
 #[derive(Default)]
 struct TunnelManager {
     lifecycle: Mutex<()>,
+    starting: Mutex<HashMap<String, PendingStart>>,
     children: Mutex<HashMap<String, ManagedChild>>,
+    failures: Mutex<HashMap<String, TunnelStatus>>,
     reconnects: Mutex<HashMap<String, ReconnectTask>>,
     reconnect_generations: Mutex<HashMap<String, u64>>,
     store_lock: Mutex<()>,
+    resume_lock: Mutex<()>,
     tray_task: Mutex<Option<&'static str>>,
     logs: Arc<TunnelLogStore>,
     events: Arc<AppEventStore>,
@@ -189,6 +201,7 @@ struct TunnelManager {
 struct ManagedChild {
     child: Child,
     profile: Profile,
+    lease: Option<LeaseHealth>,
     last_connected_at: Option<u64>,
     #[cfg(windows)]
     _job: WindowsJob,
@@ -203,6 +216,7 @@ impl ManagedChild {
                 Ok(job) => Ok(Self {
                     child,
                     profile,
+                    lease: None,
                     last_connected_at: None,
                     _job: job,
                 }),
@@ -219,6 +233,7 @@ impl ManagedChild {
             Ok(Self {
                 child,
                 profile,
+                lease: None,
                 last_connected_at: None,
             })
         }
@@ -244,7 +259,7 @@ impl ManagedChild {
 #[derive(Clone)]
 struct ReconnectTask {
     profile: Profile,
-    attempt: u32,
+    attempt: ReconnectAttempt,
     generation: u64,
     next_attempt_at: Instant,
 }
@@ -312,6 +327,8 @@ impl Drop for WindowsJob {
 #[serde(rename_all = "camelCase")]
 struct TunnelStatus {
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tunnel_mode: Option<TunnelMode>,
     detail: String,
     pid: Option<u32>,
     last_connected_at: Option<u64>,
@@ -480,7 +497,7 @@ enum ProxyProtocol {
     Socks5,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum AuthMethod {
     Key,
@@ -492,7 +509,7 @@ enum AuthMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SshStartupSignal {
     Authenticated,
-    RemoteForwardReady,
+    RemoteForwardReady(u16),
 }
 
 #[path = "commands.rs"]
@@ -513,12 +530,18 @@ use log_commands::*;
 #[path = "tunnel.rs"]
 mod tunnel;
 use tunnel::*;
+#[path = "lease.rs"]
+mod lease;
+use lease::*;
 #[path = "tunnel_output.rs"]
 mod tunnel_output;
 use tunnel_output::*;
 #[path = "tunnel_reconnect.rs"]
 mod tunnel_reconnect;
 use tunnel_reconnect::*;
+#[path = "resume.rs"]
+mod resume;
+use resume::*;
 #[path = "paths_ssh_config.rs"]
 mod paths_ssh_config;
 use paths_ssh_config::*;
@@ -588,6 +611,7 @@ pub fn run() {
             };
             start_tunnel_monitor(&handle);
             setup_tray(app)?;
+            restore_tunnels(&handle);
             if let Some(error) = startup_preference_error {
                 push_tunnel_log_with_source(
                     &handle,
@@ -670,7 +694,7 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 let state = app.state::<TunnelManager>();
-                let _ = stop_all_tunnels_inner(app, state.inner());
+                let _ = shutdown_tunnels(app, state.inner(), true);
             }
         });
 }

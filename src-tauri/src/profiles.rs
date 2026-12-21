@@ -45,6 +45,7 @@ pub(super) fn default_profile() -> Profile {
         id: default_profile_id(),
         schema_version: 1,
         name: "默认配置".to_string(),
+        tunnel_mode: TunnelMode::Standard,
         local_proxy_host: "127.0.0.1".to_string(),
         local_proxy_port: 2334,
         local_proxy_protocol: ProxyProtocol::Http,

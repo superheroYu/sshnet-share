@@ -206,12 +206,16 @@ pub(super) fn start_saved_profiles_from_tray(app: &AppHandle) {
             Ok(profiles) => {
                 let total = profiles.len();
                 let mut success_count = 0_usize;
+                let mut pending_count = 0_usize;
                 let mut failures = Vec::<String>::new();
                 for profile in profiles {
                     let profile_id = profile.id.clone();
                     let profile_name = profile.name.clone();
                     let last_connected_at = profile.last_connected_at;
-                    match start_tunnel_inner(&app, state.inner(), profile, None, None) {
+                    match start_tunnel_inner(&app, state.inner(), profile, None, StartRequest::Manual) {
+                        Ok(status) if status.status != "running" => {
+                            pending_count += 1;
+                        }
                         Ok(status) => {
                             success_count += 1;
                             push_tunnel_log(
@@ -237,6 +241,7 @@ pub(super) fn start_saved_profiles_from_tray(app: &AppHandle) {
                                 &profile_id,
                                 &TunnelStatus {
                                     status: "failed",
+                                    tunnel_mode: None,
                                     detail: error,
                                     pid: None,
                                     last_connected_at,
@@ -245,7 +250,17 @@ pub(super) fn start_saved_profiles_from_tray(app: &AppHandle) {
                         }
                     }
                 }
-                if failures.is_empty() {
+                if pending_count > 0 {
+                    notify_tray_result_with_level(
+                        &app,
+                        if failures.is_empty() { "INFO" } else { "WARN" },
+                        "SSHNet Share",
+                        &format!(
+                            "已连接 {success_count}/{total}，正在连接 {pending_count}，失败 {}。{}",
+                            failures.len(), failures.first().cloned().unwrap_or_default()
+                        ),
+                    );
+                } else if failures.is_empty() {
                     notify_tray_result(
                         &app,
                         "SSHNet Share",

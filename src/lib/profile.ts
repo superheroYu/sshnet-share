@@ -44,6 +44,7 @@ export function createProfile(overrides: Partial<Profile> = {}): Profile {
     localProxyHost: "127.0.0.1",
     localProxyPort: 2334,
     localProxyProtocol: "http",
+    tunnelMode: "standard",
     sshHost: "example.com",
     sshPort: 22,
     sshUser: "appuser",

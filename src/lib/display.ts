@@ -149,9 +149,44 @@ export function formatHostKeyFingerprint(item: KnownHostKeyInfo) {
   return `${item.algorithm} ${item.fingerprint}`;
 }
 
-export function displayBackendDetail(detail: string, text: LocaleText) {
+export function displayReconnectDetail(detail: string, text: LocaleText) {
+  const english = text === localeText["en-US"];
+  const portRetry = /^远端端口 (\d+) 暂不可用，将在 (\d+) 秒后第 (\d+) 次重试。$/.exec(detail);
+  if (portRetry) {
+    const [, port, seconds, attempt] = portRetry;
+    return {
+      label: text.table.waitingForRemotePort,
+      title: english ? `Remote port ${port} is unavailable. Retry ${attempt} in ${seconds} s.` : detail,
+    };
+  }
+  const reconnect = /^(.+) (已断开|尚未连接)，将在 (\d+) 秒后第 (\d+) 次重连。$/.exec(detail);
+  if (reconnect) {
+    const [, name, phase, seconds, attempt] = reconnect;
+    return {
+      label: english ? `Retry in ${seconds} s` : `${seconds} 秒后重连`,
+      title: english
+        ? `${displayProfileName(name, text)} ${phase === "已断开" ? "disconnected" : "has not connected yet"}. Retry ${attempt} in ${seconds} s.`
+        : detail,
+    };
+  }
+}
+
+export function displayBackendDetail(detail: string, text: LocaleText): string {
   if (text !== localeText["en-US"]) {
     return detail;
+  }
+
+  const idle = /^SSH 启动期间连续 (\d+) 秒无响应，尚未确认远端端口 (\d+)。$/.exec(detail);
+  if (idle) {
+    return `SSH stopped responding for ${idle[1]} seconds during startup. Remote port ${idle[2]} was not confirmed.`;
+  }
+
+  const reasonAt = detail.indexOf(" 原因：");
+  const reconnect = displayReconnectDetail(reasonAt < 0 ? detail : detail.slice(0, reasonAt), text);
+  if (reconnect) {
+    return reasonAt < 0
+      ? reconnect.title
+      : `${reconnect.title} ${displayBackendDetail(detail.slice(reasonAt + " 原因：".length), text)}`;
   }
 
   let match = /^(.+) 正在启动$/.exec(detail);
@@ -201,6 +236,54 @@ export function displayBackendDetail(detail: string, text: LocaleText) {
 
   const sshFailureTranslations = [
     [
+      "自动释放助手返回的启动数据无效。请检查远端 shell 启动脚本是否向标准输出写入了额外内容。",
+      "Invalid startup data from the auto-release helper. Check whether the remote shell prints extra text to standard output.",
+    ],
+    [
+      "自动释放助手启动失败，请检查远端 Python 环境和账号权限。",
+      "The auto-release helper failed to start. Check the remote Python environment and account permissions.",
+    ],
+    [
+      "自动释放模式无法连接指定的本地代理端口，请检查代理是否已启动。",
+      "Auto-release could not connect to the configured local proxy port. Check whether the proxy is running.",
+    ],
+    [
+      "本地代理握手与所选协议不符，请核对代理端口和协议。",
+      "The local proxy did not respond with the selected protocol. Check the port and protocol.",
+    ],
+    [
+      "本地代理握手超时，3 秒内未收到完整响应。",
+      "The local proxy did not complete its handshake within 3 seconds.",
+    ],
+    [
+      "本地代理握手中断，请检查代理服务。",
+      "The local proxy handshake was interrupted. Check the proxy service.",
+    ],
+    [
+      "自动释放模式需要服务器允许执行命令，并提供 Python 3.8 或更高版本的 python3。",
+      "Auto-release requires permission to run commands on the server and a python3 command with Python 3.8 or later.",
+    ],
+    [
+      "自动释放模式无法绑定远端端口，请检查端口和账号权限。",
+      "Auto-release could not bind the remote port. Check the port and your account permissions.",
+    ],
+    [
+      "自动释放模式的远端端口已被占用，未中断现有连接。",
+      "The remote port for auto-release is already in use. Existing connections were left intact.",
+    ],
+    [
+      "自动释放模式未收到有效的心跳，正在关闭本次连接。",
+      "Auto-release is closing this connection because it did not receive a valid heartbeat.",
+    ],
+    [
+      "自动释放模式启动时 SSH 连接已中断。",
+      "The SSH connection dropped while auto-release was starting.",
+    ],
+    [
+      "自动释放模式要求配置的本地代理端口和协议可用。",
+      "Auto-release requires the local proxy to be available on the configured port with the configured protocol.",
+    ],
+    [
       "SSH Host Key 校验失败：请重新扫描并确认服务器指纹。",
       "SSH host key verification failed. Rescan and confirm the server fingerprint.",
     ],
@@ -225,8 +308,16 @@ export function displayBackendDetail(detail: string, text: LocaleText) {
       "SSH network is unreachable. Check local networking or server routing.",
     ],
     [
+      "SSH 连接失败：请检查网络、服务器地址和端口。",
+      "SSH connection failed. Check the network, server address and port.",
+    ],
+    [
       "SSH 反向隧道被服务器拒绝：服务器的 sshd 配置可能禁用了 TCP 转发（AllowTcpForwarding/GatewayPorts），请联系服务器管理员。",
       "SSH reverse tunnel was refused by the server: sshd may have TCP forwarding disabled (AllowTcpForwarding/GatewayPorts). Contact the server administrator.",
+    ],
+    [
+      "SSH 反向隧道建立失败：远端端口可能仍被旧 SSH 会话占用，或服务器限制了转发。请稍后重试，持续失败时请检查端口和 sshd 配置。",
+      "SSH reverse tunnel failed. A previous SSH session may still hold the remote port, or the server may restrict forwarding. Try again later. If the problem persists, check the port and sshd configuration.",
     ],
     [
       "SSH 反向隧道建立失败：远端端口可能已被占用，请换一个端口或先在服务器上释放该端口。",

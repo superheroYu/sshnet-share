@@ -22,12 +22,7 @@ import type {
   StartupPreferences,
   TunnelStatus,
 } from "../types/domain";
-import {
-  FAILED_TUNNEL_STATUS_HOLD_MS,
-  TRANSIENT_TUNNEL_STATUS_HOLD_MS,
-  isProtectedTunnelStatus,
-  isTerminalTunnelStatus,
-} from "../types/domain";
+import { isStoppableTunnelStatus } from "../types/domain";
 import { localeText } from "../i18n/localeText";
 import {
   APP_SETTINGS_STORAGE_KEY,
@@ -50,11 +45,7 @@ import { useDiagnosticBundle } from "./useDiagnosticBundle";
 import { useAppUpdates } from "./useAppUpdates";
 import { useKnownHostsController } from "./useKnownHostsController";
 import { useSshPasswordPrompt } from "./useSshPasswordPrompt";
-
-type TunnelStatusChangedEvent = {
-  profileId: string;
-  status: TunnelStatus;
-};
+import { useTunnelStatuses } from "./useTunnelStatuses";
 
 export function useAppController() {
   const [activeSection, setActiveSection] = useState<SectionKey>("profiles");
@@ -73,7 +64,6 @@ export function useAppController() {
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editorTab, setEditorTab] = useState<EditorTab>("general");
   const [searchQuery, setSearchQuery] = useState("");
-  const [tunnelStatuses, setTunnelStatuses] = useState<Record<string, TunnelStatus>>({});
   const [sshConfigHosts, setSshConfigHosts] = useState<SshConfigHost[]>([]);
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
   const [proxyDiscovery, setProxyDiscovery] = useState<LocalProxyDiscoveryResult | null>(null);
@@ -149,7 +139,15 @@ export function useAppController() {
     cancelSshPassword,
   } = useSshPasswordPrompt();
   const textRef = useRef(text);
-  const tunnelStatusHoldUntilRef = useRef<Record<string, number>>({});
+  const { tunnelStatuses, refreshTunnelStatuses, beginTunnelCommand } = useTunnelStatuses(
+    text,
+    (profileId, lastConnectedAt) => {
+      setProfiles((current) => current.map((profile) =>
+        profile.id === profileId ? { ...profile, lastConnectedAt } : profile,
+      ));
+      setDraftProfile((current) => current.id === profileId ? { ...current, lastConnectedAt } : current);
+    },
+  );
   const pendingDiscardResolverRef = useRef<((proceed: boolean) => void) | null>(null);
 
   useEffect(() => {
@@ -172,46 +170,6 @@ export function useAppController() {
       ),
     );
   }, [appSettings.language]);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-
-    void listen<TunnelStatusChangedEvent>("sshnet-status-changed", ({ payload }) => {
-      if (!payload?.profileId || !payload.status) {
-        return;
-      }
-      delete tunnelStatusHoldUntilRef.current[payload.profileId];
-      setTunnelStatuses((current) => ({
-        ...current,
-        [payload.profileId]: payload.status,
-      }));
-      if (payload.status.status === "running" && payload.status.lastConnectedAt) {
-        const lastConnectedAt = payload.status.lastConnectedAt;
-        setProfiles((currentProfiles) =>
-          currentProfiles.map((profile) =>
-            profile.id === payload.profileId ? { ...profile, lastConnectedAt } : profile,
-          ),
-        );
-        setDraftProfile((currentDraft) =>
-          currentDraft.id === payload.profileId
-            ? { ...currentDraft, lastConnectedAt }
-            : currentDraft,
-        );
-      }
-    }).then((handler) => {
-      if (disposed) {
-        handler();
-      } else {
-        unlisten = handler;
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -356,16 +314,14 @@ export function useAppController() {
       );
 
     void refreshTunnelLogs();
-    const timer = window.setInterval(() => {
-      setProfiles((currentProfiles) => {
-        void refreshTunnelStatuses(currentProfiles);
-        return currentProfiles;
-      });
-      void refreshTunnelLogs();
-    }, 3000);
-
+    const timer = window.setInterval(() => void refreshTunnelLogs(), 3000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => refreshTunnelStatuses(profiles), 3000);
+    return () => window.clearInterval(timer);
+  }, [profiles]);
 
   const selectedProfile = useMemo(
     () => profiles.find((profile) => profile.id === selectedProfileId) ?? profiles[0],
@@ -439,7 +395,7 @@ export function useAppController() {
     (profile) => tunnelStatuses[profile.id]?.status === "running",
   ).length;
   const serverCommand = buildServerCommand(draftProfile);
-  const sshPreview = buildSshPreview(draftProfile);
+  const sshPreview = buildSshPreview(draftProfile, tunnelStatuses[draftProfile.id]);
   const isWorkspaceSection = activeSection === "profiles" || activeSection === "connections";
   const showInlineLogs = isWorkspaceSection && runtimeLogMode !== "hidden";
   const canShowEditor =
@@ -467,82 +423,6 @@ export function useAppController() {
       void refreshKnownHostsStatus(selectedProfile);
     }
   }, [draftProfile.id, isDirty, selectedProfile]);
-
-  async function refreshTunnelStatuses(targetProfiles = profiles) {
-    const currentText = textRef.current;
-    const pairs = await Promise.all(
-      targetProfiles.map(async (profile) => {
-        try {
-          const status = await invoke<TunnelStatus>("get_tunnel_status", {
-            profileId: profile.id,
-          });
-          return [profile.id, status] as const;
-        } catch (error) {
-          return [
-            profile.id,
-            {
-              status: "failed",
-              detail: currentText.messages.readStatusFailed(displayError(error, currentText)),
-              pid: null,
-              lastConnectedAt: profile.lastConnectedAt ?? null,
-            } satisfies TunnelStatus,
-          ] as const;
-        }
-      }),
-    );
-    const incoming: Record<string, TunnelStatus> = Object.fromEntries(pairs);
-    const now = Date.now();
-    setTunnelStatuses((current) => {
-      const next = { ...current };
-      for (const [profileId, status] of Object.entries(incoming)) {
-        const holdUntil = tunnelStatusHoldUntilRef.current[profileId] ?? 0;
-        if (
-          holdUntil > now &&
-          isProtectedTunnelStatus(current[profileId]?.status) &&
-          !isTerminalTunnelStatus(status.status)
-        ) {
-          continue;
-        }
-        delete tunnelStatusHoldUntilRef.current[profileId];
-        next[profileId] = status;
-      }
-      return next;
-    });
-  }
-
-  function scheduleStartupStatusRefresh(targetProfiles: Profile[]) {
-    for (const delay of [500, 1200, 2200, 3600]) {
-      window.setTimeout(() => {
-        void refreshTunnelStatuses(targetProfiles);
-        void refreshTunnelLogs();
-      }, delay);
-    }
-  }
-
-  function setTransientTunnelStatus(
-    profile: Profile,
-    status: TunnelStatus["status"],
-    detail: string,
-  ) {
-    tunnelStatusHoldUntilRef.current[profile.id] =
-      Date.now() + TRANSIENT_TUNNEL_STATUS_HOLD_MS;
-    setTunnelStatuses((current) => ({
-      ...current,
-      [profile.id]: { status, detail, pid: null },
-    }));
-  }
-
-  function clearTunnelStatusHold(profileId: string) {
-    delete tunnelStatusHoldUntilRef.current[profileId];
-  }
-
-  function setFailedTunnelStatus(profile: Profile, detail: string) {
-    tunnelStatusHoldUntilRef.current[profile.id] = Date.now() + FAILED_TUNNEL_STATUS_HOLD_MS;
-    setTunnelStatuses((current) => ({
-      ...current,
-      [profile.id]: { status: "failed", detail, pid: null },
-    }));
-  }
 
   function requestDiscardConfirm(): Promise<boolean> {
     if (!isDirty) {
@@ -881,10 +761,9 @@ export function useAppController() {
       }
     }
 
-    for (const profile of targets) {
-      if (tunnelStatuses[profile.id]?.status === "running") {
-        await stopProfiles([profile]);
-      }
+    const active = targets.filter((profile) => isStoppableTunnelStatus(tunnelStatuses[profile.id]?.status));
+    if (active.length && !(await stopProfiles(active))) {
+      return;
     }
     const targetIds = new Set(targets.map((profile) => profile.id));
     const nextProfiles = profiles.filter((profile) => !targetIds.has(profile.id));
@@ -1010,13 +889,15 @@ export function useAppController() {
     }
   }
 
-  async function startProfiles(
-    targetProfiles = visibleSelectedProfiles,
-  ) {
-    if (!targetProfiles.length) {
+  async function startProfiles(targetProfiles = visibleSelectedProfiles) {
+    let profilesToStart = targetProfiles.filter((profile) => {
+      const status = tunnelStatuses[profile.id]?.status;
+      return !isStoppableTunnelStatus(status) && status !== "stopping";
+    });
+    if (!profilesToStart.length) {
       return;
     }
-    const invalidTarget = targetProfiles
+    const invalidTarget = profilesToStart
       .map((profile) => (profile.id === draftProfile.id ? draftProfile : profile))
       .find((profile) => firstProfileValidationError(profile, profiles, text));
     if (invalidTarget) {
@@ -1024,115 +905,89 @@ export function useAppController() {
       appendLog("ERROR", text.messages.invalidProfile(validationError ?? invalidTarget.name));
       return;
     }
-    setIsBusy(true);
+    // Only saving edits and collecting passwords require exclusive UI input.
+    // Each SSH command manages its own row as soon as it is submitted.
+    const needsSave = isDirty && profilesToStart.some((profile) => profile.id === draftProfile.id);
+    const needsInput = needsSave || profilesToStart.some((profile) => profile.authMethod === "password");
+    if (needsInput) {
+      setIsBusy(true);
+    }
     try {
-      let profilesToStart = targetProfiles;
-      if (isDirty && targetProfiles.some((profile) => profile.id === draftProfile.id)) {
+      if (needsSave) {
         const savedDraft = await saveDraft();
         if (!savedDraft) {
           appendLog("ERROR", text.messages.saveBeforeStartFailed);
           return;
         }
-        profilesToStart = targetProfiles.map((profile) =>
+        profilesToStart = profilesToStart.map((profile) =>
           profile.id === savedDraft.id ? savedDraft : profile,
         );
       }
 
       for (const profile of profilesToStart) {
-        const profileToStart = profile.id === draftProfile.id && !isDirty ? draftProfile : profile;
-        appendLog(
-          "INFO",
-          text.messages.startingProfile(displayProfileName(profileToStart.name, text)),
-        );
-        const authSecret = await resolveSshPasswordSecret(profileToStart);
-        if (profileToStart.authMethod === "password" && authSecret === null) {
-          appendLog(
-            "WARN",
-            text.messages.passwordCancelled(displayProfileName(profileToStart.name, text)),
-          );
+        const target = profile.id === draftProfile.id && !isDirty ? draftProfile : profile;
+        appendLog("INFO", text.messages.startingProfile(displayProfileName(target.name, text)));
+        const authSecret = await resolveSshPasswordSecret(target);
+        if (authSecret === null) {
+          appendLog("WARN", text.messages.passwordCancelled(displayProfileName(target.name, text)));
           continue;
         }
-        const currentStatus = tunnelStatuses[profileToStart.id]?.status;
-        setTransientTunnelStatus(
-          profileToStart,
-          currentStatus === "failed"
-            ? "reconnecting"
-            : profileToStart.authMethod === "password"
-              ? "authenticating"
-              : "connecting",
-          currentStatus === "failed"
-            ? text.table.tunnelReconnectingDetail
-            : profileToStart.authMethod === "password"
-            ? text.table.tunnelAuthenticatingDetail
-            : text.table.tunnelConnectingDetail,
-        );
-        try {
-          const status = await invoke<TunnelStatus>("start_tunnel", {
-            profile: profileToStart,
-            authSecret,
-          });
-          clearTunnelStatusHold(profileToStart.id);
-          setTunnelStatuses((current) => ({ ...current, [profileToStart.id]: status }));
-          if (status.status === "running") {
-            const lastConnectedAt = status.lastConnectedAt ?? Date.now();
-            setProfiles((currentProfiles) =>
-              currentProfiles.map((item) =>
-                item.id === profileToStart.id ? { ...item, lastConnectedAt } : item,
-              ),
-            );
-            setDraftProfile((currentDraft) =>
-              currentDraft.id === profileToStart.id
-                ? { ...currentDraft, lastConnectedAt }
-                : currentDraft,
-            );
-            scheduleStartupStatusRefresh([profileToStart]);
-          }
-          appendLog("INFO", displayBackendDetail(status.detail, text));
-        } catch (error) {
-          const detail = text.messages.startFailed(displayError(error, text));
-          setFailedTunnelStatus(profileToStart, detail);
-          appendLog("ERROR", detail);
-        }
+        void startProfile(target, authSecret);
       }
-    } catch (error) {
-      appendLog("ERROR", text.messages.startFailed(displayError(error, text)));
     } finally {
-      setIsBusy(false);
-      void refreshTunnelStatuses(profiles);
+      if (needsInput) {
+        setIsBusy(false);
+      }
       void refreshTunnelLogs();
     }
   }
 
-  async function stopProfiles(
-    targetProfiles = visibleSelectedProfiles,
-  ) {
-    if (!targetProfiles.length) {
-      return;
-    }
-    setIsBusy(true);
+  async function startProfile(profile: Profile, authSecret?: string) {
+    const password = profile.authMethod === "password";
+    const finish = beginTunnelCommand(profile.id, {
+      status: password ? "authenticating" : "connecting",
+      detail: password ? text.table.tunnelAuthenticatingDetail : text.table.tunnelConnectingDetail,
+      pid: null,
+    });
     try {
-      for (const profile of targetProfiles) {
-        setTransientTunnelStatus(profile, "stopping", text.table.tunnelStoppingDetail);
-        try {
-          const status = await invoke<TunnelStatus>("stop_tunnel", { profileId: profile.id });
-          clearTunnelStatusHold(profile.id);
-          setTunnelStatuses((current) => ({ ...current, [profile.id]: status }));
+      const status = await invoke<TunnelStatus>("start_tunnel", { profile, authSecret });
+      if (finish(status) && status.status !== "connecting" && status.status !== "authenticating") {
+        appendLog("INFO", displayBackendDetail(status.detail, text));
+      }
+    } catch (error) {
+      const detail = text.messages.startFailed(displayError(error, text));
+      if (finish({ status: "failed", detail, pid: null })) {
+        appendLog("ERROR", detail);
+      }
+    }
+  }
+
+  async function stopProfiles(targetProfiles = visibleSelectedProfiles) {
+    const results = await Promise.all(targetProfiles.map(async (profile) => {
+      const finish = beginTunnelCommand(profile.id, {
+        status: "stopping",
+        detail: text.table.tunnelStoppingDetail,
+        pid: null,
+      });
+      try {
+        const status = await invoke<TunnelStatus>("stop_tunnel", { profileId: profile.id });
+        if (finish(status)) {
           appendLog(
             "INFO",
             `${displayProfileName(profile.name, text)} ${displayBackendDetail(status.detail, text)}`,
           );
-        } catch (error) {
-          const detail = text.messages.stopFailed(displayError(error, text));
-          setFailedTunnelStatus(profile, detail);
+        }
+        return status.status === "stopped";
+      } catch (error) {
+        const detail = text.messages.stopFailed(displayError(error, text));
+        if (finish({ status: "failed", detail, pid: null })) {
           appendLog("ERROR", detail);
         }
+        return false;
       }
-    } catch (error) {
-      appendLog("ERROR", text.messages.stopFailed(displayError(error, text)));
-    } finally {
-      setIsBusy(false);
-      void refreshTunnelLogs();
-    }
+    }));
+    void refreshTunnelLogs();
+    return results.every(Boolean);
   }
 
   async function copyServerCommand(target?: Profile): Promise<boolean> {
@@ -1150,7 +1005,10 @@ export function useAppController() {
 
   async function copySshCommand(target?: Profile): Promise<boolean> {
     const profile = target ?? draftProfile;
-    const command = target ? buildSshPreview(target) : sshPreview;
+    const command = target ? buildSshPreview(target, tunnelStatuses[target.id]) : sshPreview;
+    if (!command) {
+      return false;
+    }
     try {
       await navigator.clipboard.writeText(command);
       appendLog("INFO", text.messages.copiedSshCommand(displayProfileName(profile.name, text)));

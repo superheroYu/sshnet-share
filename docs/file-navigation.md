@@ -19,7 +19,8 @@ This guide answers: "If I need to change a feature, which files should I inspect
 
 | File | Purpose |
 | --- | --- |
-| `src/hooks/useAppController.ts` | Main app state, profile actions, tunnel actions, section switching, status polling fallback, `sshnet-status-changed` listener. |
+| `src/hooks/useAppController.ts` | Main app state, profile actions, tunnel actions and section switching. |
+| `src/hooks/useTunnelStatuses.ts` | Per-profile commands, status polling and `sshnet-status-changed` events for the main window and overlay. |
 | `src/hooks/useAppLogs.ts` | Runtime logs, Logs page filters, preview/export/clear/open folder, `sshnet-log-entry` listener. |
 | `src/hooks/useAppEvents.ts` | Notification center event history and `sshnet-event` listener. |
 | `src/hooks/useDiagnosticBundle.ts` | Diagnostic ZIP export and reveal-in-file-manager action. |
@@ -76,6 +77,9 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | `src-tauri/src/tunnel.rs` | Tunnel lifecycle: start, stop, stop all, status query, status event emit, SSH args. |
 | `src-tauri/src/tunnel_output.rs` | SSH stdout/stderr reading, startup success signals, failure classification, verbose-noise filtering. |
 | `src-tauri/src/tunnel_reconnect.rs` | Auto reconnect, generation cancellation, reconnect worker, monitor thread. |
+| `src-tauri/src/resume.rs` | Restoring eligible tunnels on launch and maintaining the list of active profile IDs. |
+| `src-tauri/src/lease.rs` | Auto-release TCP streams, frame validation, flow control and heartbeat replies on Windows. |
+| `src-tauri/src/lease_helper.py` | In-memory Python listener for one SSH session, including the independent lease timer. |
 | `src-tauri/src/ssh_auth.rs` | SSH auth options, askpass broker, password handoff. |
 | `src-tauri/src/credentials.rs` | Windows Credential Manager save/read/delete for SSH passwords. |
 | `src-tauri/src/known_hosts.rs` | Host Key scan/trust/write/replace with CAS checks. |
@@ -104,6 +108,9 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | `docs/dev-start.md` | Start the app from source without installing; includes dev process troubleshooting. |
 | `docs/package-build.md` | Local Windows installer build tutorial and troubleshooting. |
 | `docs/smoke-test.md` | Finite pre-release smoke test checklist. |
+| `docs/ssh-loopback.md` | Windows loopback checks for reconnection and startup recovery. |
+| `docs/auto-release.md` | Proxy transfers, heartbeat expiry and isolation tests. |
+| `docs/stability-0.1.4.md` | Stability checks and known limits in version 0.1.4. |
 | `assets/screenshots/` | Public README screenshots, split by English and Simplified Chinese variants. |
 
 ## Common Change Paths
@@ -114,7 +121,7 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | Active Connections page and details panel | `ProfilesWorkspace.tsx`, `ConnectionDetailsPanel.tsx`, `useAppController.ts`, `profiles.css`, `connections.css` |
 | Editor fields or validation | `EditorPanel.tsx`, `profile.ts`, `profiles.rs` |
 | SSH start/stop/status/reconnect | `useAppController.ts`, `tunnel.rs`, `tunnel_output.rs`, `tunnel_reconnect.rs` |
-| Status events | `tunnel.rs`, `tunnel_reconnect.rs`, `tray.rs`, `useAppController.ts` |
+| Status events | `tunnel.rs`, `tunnel_reconnect.rs`, `tray.rs`, `useTunnelStatuses.ts` |
 | Password auth and saved password | `useSshPasswordPrompt.ts`, `ssh_auth.rs`, `credentials.rs`, `tunnel_output.rs` |
 | Host Key trust flow | `useKnownHostsController.ts`, `known_hosts.rs`, `known_hosts_helpers.rs` |
 | Local proxy discovery | `EditorPanel.tsx`, `useAppController.ts`, `proxy.rs` |

@@ -8,7 +8,7 @@
 
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg?logo=windows&logoColor=white)](#platform-support)
-[![Release: v0.1.2](https://img.shields.io/badge/release-v0.1.2-brightgreen.svg?logo=github&logoColor=white)](https://github.com/superheroYu/sshnet-share/releases/latest)
+[![Version: v0.1.4](https://img.shields.io/badge/version-v0.1.4-brightgreen.svg)](docs/ssh-loopback.md)
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131.svg?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=white)](https://react.dev)
@@ -26,8 +26,8 @@ SSHNet Share is a Windows desktop client that brings one or more local proxy end
 
 <table>
   <tr>
-    <td width="170"><b>Latest release</b></td>
-    <td><code>v0.1.2</code> &mdash; <a href="https://github.com/superheroYu/sshnet-share/releases/latest">Windows installer on Releases</a></td>
+    <td width="170"><b>Source version</b></td>
+    <td><code>v0.1.4</code> &mdash; <a href="docs/ssh-loopback.md">Verification steps</a> · <a href="https://github.com/superheroYu/sshnet-share/releases/latest">Published releases</a></td>
   </tr>
   <tr>
     <td><b>Repository</b></td>
@@ -62,7 +62,7 @@ SSHNet Share is a Windows desktop client that brings one or more local proxy end
 
 ## Platform Support
 
-SSHNet Share `v0.1.2` is **Windows-only**. The current packaging, updater workflow, credential storage, and OpenSSH behavior checks target Windows desktop environments.
+The SSHNet Share `v0.1.4` desktop client is **Windows-only**. The current packaging, updater workflow, credential storage, and OpenSSH behavior checks target Windows desktop environments.
 
 ## Tech Stack
 
@@ -80,7 +80,7 @@ SSHNet Share `v0.1.2` is **Windows-only**. The current packaging, updater workfl
 - **React UI** owns the desktop experience: profile management, active connections, logs, settings, notifications, diagnostics, and release-facing copy.
 - **Rust backend** owns privileged and system-facing work: profile validation and storage, credential references, OpenSSH argument construction, host key trust, tunnel lifecycle, process cleanup, logging, diagnostics, and updater checks.
 - **Profiles** each own one local proxy endpoint and one remote loopback port. Running multiple profiles provides multi-port and multi-proxy routing across different local proxies, remote ports, or SSH servers.
-- **Tunnels** are managed Windows OpenSSH child processes using explicit argv, app-owned `known_hosts`, hidden console windows, and reverse forwarding equivalent to `ssh.exe -N -T -R <remote>:<local>`.
+- **Tunnels** run as managed Windows OpenSSH processes with an app-owned `known_hosts`. Standard uses `ssh.exe -N -T -R`. Auto-release runs a temporary Python helper over `ssh.exe -T` and carries TCP traffic and heartbeats over the session's standard streams.
 - **IPC** flows through Tauri commands and events. Status changes and log entries are pushed to the UI so long-running tunnels can be monitored without shell access.
 - **User data** stays local by default. Profiles, logs, known hosts, startup preferences, and diagnostic ZIPs are stored under the app data / log directories; diagnostics are exported manually and redacted before sharing.
 
@@ -134,7 +134,7 @@ flowchart LR
   style RemoteHost fill:#f8fafc,stroke:#94a3b8,stroke-dasharray:5 5,color:#475569
 ```
 
-### Tunnel startup and runtime flow
+### Standard tunnel startup and runtime flow
 
 ```mermaid
 sequenceDiagram
@@ -188,6 +188,55 @@ sequenceDiagram
 
 **Distribution**
 - Windows NSIS installer and Tauri updater wiring.
+
+## Choosing a tunnel mode
+
+Select **Tunnel mode** in each profile's General tab. Save, then stop and restart that tunnel to apply a change. Profiles using different modes can run together.
+
+| | Standard (default for new and existing profiles) | Auto-release |
+|---|---|---|
+| Server requirements | OpenSSH reverse forwarding | Noninteractive commands, a POSIX-compatible shell and `python3` version 3.8 or newer |
+| Fixed listener | Server SSH process | Temporary helper running as the SSH user on `127.0.0.1` |
+| Lost connection | Server detects the dead session | Helper exits about 60 seconds after the last valid heartbeat response or sooner on EOF |
+| Local proxy | Existing proxy discovery | Only the configured proxy port and protocol |
+
+Auto-release requires no root privileges, server configuration edits or persistent installation. It executes the bundled helper in memory. Use an account authorized to run it, with clean command stdout. Missing prerequisites produce an error. The app never falls back to Standard automatically. The helper handles up to 64 concurrent TCP streams per profile for HTTP or SOCKS5. The server-side proxy environment variables stay the same. Other local users on the server may have access to its loopback port.
+
+The helper sends a fresh challenge roughly every ten seconds and accepts only its matching response. Expiry closes its own sockets. It cannot evict existing listeners, clean up older Standard tunnels or guarantee that the underlying SSH transport has exited. Enable **Auto reconnect** to restore the tunnel after an interruption. Applications using it must retry interrupted requests. See the [mixed-mode proxy tests](docs/ssh-loopback.md#auto-release-and-standard-proxy-traffic).
+
+Confirm the server operator allows proxy sharing through remote commands. The helper opens an ordinary user socket outside OpenSSH's native `AllowTcpForwarding` mechanism. Its `python3 -c` command and Base64 script may appear in process listings or audit logs. Up to eight extra connections can wait up to 500 ms for a free slot. The helper closes connections beyond that limit. Proxy credentials remain the responsibility of the application using the proxy. UDP is unsupported.
+
+Heartbeats take priority over queued data. A connection-wide window bounds outstanding data in each direction. Bytes already written to SSH remain ordered, so exceptionally slow or stalled links can still time out.
+
+**Check the local proxy before sharing.** Standard mode may select another detected proxy if the configured endpoint fails its probe. The HTTP probe asks the proxy to connect to `example.com:443`. Auto-release accepts 2xx or 407 responses, which an unrelated web service can also return. Verify the process listening on the port and check the startup log for any change of endpoint. Other users on the server may be able to access the shared service.
+
+## Recovering the original port after a network outage or reboot
+
+If Windows loses power or connectivity, the server may keep the previous SSH session and its remote listener alive. Other listeners or server forwarding restrictions can also cause `remote port forwarding failed`.
+
+Enable **Auto reconnect** for the profile and use a key, a reachable SSH agent, or a previously saved password. Start the desired tunnels once in this version. Also enable **Launch at startup** to resume them after Windows sign-in. At each launch, SSHNet Share restores eligible tunnels that were running or retrying. Only profile IDs are kept in `resume.json`. Stopping, cancelling, deleting, disabling auto reconnect, or changing the connection target clears the corresponding entry.
+
+If the original connection survives a brief outage it remains in use. A disconnect, an unavailable network or local proxy, or a failed bind on the requested remote port triggers retries. The first three retries use the configured interval. The delay then doubles up to 60 seconds, keeping longer configured intervals unchanged. With default settings the delays are 10, 10, 10, 20, 40 and 60 seconds, then once per minute until success or cancellation.
+
+**Waiting for port** means the remote listener could not be established. The client waits for confirmation of the requested port before reporting success. Cancel a connection, authentication or retry from its profile row without blocking other profiles. A gap of 180 seconds without SSH output during startup counts as a network interruption. Authentication failures, host key verification failures and explicit forwarding prohibitions stop retries. The client never kills remote processes or switches remote ports automatically. The [local integration test](docs/ssh-loopback.md) reproduces port conflicts, a disconnect and an unresponsive server.
+
+Windows OpenSSH may report `ssh: connect to host … port 22: Unknown error` when the network is unavailable. The client treats this as a connection failure. When restoring a previous tunnel it also retries unclassified SSH exits. The [desktop smoke test](docs/ssh-loopback.md#verify-the-apps-automatic-scheduler-and-restart) exercises the app's scheduler and startup recovery.
+
+Auto-release uses the configured retry interval for busy ports during the first 60 seconds after a conflict. A helper startup failure during recovery retains the restart record and retries with backoff. An unavailable helper on a first manual start produces a diagnostic instead. Auto-release keeps saved passwords even when a remote command reports permission errors. Clear a changed password manually before entering a new one.
+
+**Optional server-side cleanup for Standard mode**
+
+Client-side `ServerAliveInterval` helps Windows detect a lost connection. To let an OpenSSH server clean up unresponsive clients, an administrator can add the following block at the end of `/etc/ssh/sshd_config`. Replace `sshnet_user` with the dedicated tunnel account. This applies to all SSH sessions for that account.
+
+```sshconfig
+Match User sshnet_user
+    ClientAliveInterval 15
+    ClientAliveCountMax 3
+```
+
+Keep an administrator session open, run `sudo sshd -t`, and verify the effective settings with `sudo sshd -T -C user=sshnet_user | grep '^clientalive'`. Once validated, reload the SSH service using the server's service manager and test a new connection. [OpenSSH estimates about 45 seconds](https://man.openbsd.org/sshd_config#ClientAliveCountMax) to disconnect an unresponsive client with these settings. Timing can vary.
+
+Reloading leaves existing sessions untouched. If the error persists, check the listener on Linux with `sudo ss -ltnp 'sport = :27890'`, substituting the configured port. Verify session ownership and server forwarding policy before taking action. A port number alone cannot establish that a session is stale.
 
 ## Installation
 
@@ -258,6 +307,9 @@ See [`docs/package-build.md`](docs/package-build.md) for the two supported build
 | [`docs/dev-start.md`](docs/dev-start.md) | Run the app from source without installing |
 | [`docs/package-build.md`](docs/package-build.md) | Local Windows installer build tutorial |
 | [`docs/smoke-test.md`](docs/smoke-test.md) | Finite pre-release smoke test |
+| [`docs/ssh-loopback.md`](docs/ssh-loopback.md) | Tunnel recovery on Windows |
+| [`docs/auto-release.md`](docs/auto-release.md) | Auto-release and proxy forwarding tests |
+| [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | Version 0.1.4 checks and limitations |
 
 ---
 

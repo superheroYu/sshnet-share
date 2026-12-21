@@ -3542,9 +3542,10 @@ dependencies = [
 
 [[package]]
 name = "sshnet-share"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "getrandom 0.2.17",
  "glob",
  "serde",
@@ -3559,6 +3560,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tokio",
  "windows-sys 0.61.2",
  "zeroize",
  "zip 6.0.0",

@@ -12,6 +12,7 @@ import type {
   ProxyProbeResult,
   ProxyProtocol,
   SshConfigHost,
+  TunnelStatus,
 } from "../../types/domain";
 import type { LocaleText } from "../../i18n/localeText";
 import {
@@ -38,6 +39,7 @@ interface EditorPanelProps {
   setEditorTab: Dispatch<SetStateAction<EditorTab>>;
   setIsEditorOpen: Dispatch<SetStateAction<boolean>>;
   draftProfile: Profile;
+  tunnelStatus?: TunnelStatus;
   draftValidationError: string | null;
   proxyProbe: ProxyProbeResult | null;
   proxyDiscovery: LocalProxyDiscoveryResult | null;
@@ -47,7 +49,7 @@ interface EditorPanelProps {
   hostKeyScanMatchesDraft: boolean;
   isScanningHostKey: boolean;
   isTrustingHostKey: boolean;
-  sshPreview: string;
+  sshPreview: string | null;
   serverCommand: string;
   updateDraft: <K extends keyof Profile>(key: K, value: Profile[K]) => void;
   updateNumberField: (key: ProfileNumberField, event: ChangeEvent<HTMLInputElement>) => void;
@@ -75,6 +77,7 @@ export function EditorPanel({
   setEditorTab,
   setIsEditorOpen,
   draftProfile,
+  tunnelStatus,
   draftValidationError,
   proxyProbe,
   proxyDiscovery,
@@ -102,6 +105,8 @@ export function EditorPanel({
 }: EditorPanelProps) {
   const [recentCopy, setRecentCopy] = useState<"ssh" | "server" | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mode = draftProfile.tunnelMode ?? "standard";
+  const runningMode = tunnelStatus?.status === "running" ? tunnelStatus.tunnelMode : null;
 
   useEffect(() => {
     return () => {
@@ -187,6 +192,38 @@ export function EditorPanel({
                         onChange={(event) => updateDraft("name", event.currentTarget.value)}
                       />
                     </label>
+                    <div className="field-stack">
+                      <span id="tunnel-mode-label">{text.tunnelMode.label}</span>
+                      <div
+                        className="segmented-control tunnel-mode-options"
+                        role="group"
+                        aria-labelledby="tunnel-mode-label"
+                        aria-describedby="tunnel-mode-help"
+                      >
+                        {(["standard", "autoRelease"] as const).map((option) => (
+                          <button
+                            key={option}
+                            type="button"
+                            className={mode === option ? "active" : ""}
+                            aria-pressed={mode === option}
+                            onClick={() => mode !== option && updateDraft("tunnelMode", option)}
+                          >
+                            {mode === option && <Check size={14} aria-hidden />}
+                            {text.tunnelMode[option]}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="tunnel-mode-help" id="tunnel-mode-help" aria-live="polite">
+                        {mode === "standard" ? text.tunnelMode.standardHint : (
+                          <>
+                            {text.tunnelMode.autoReleaseHint}
+                            <span>
+                              {draftProfile.reconnectEnabled ? text.tunnelMode.reconnectOn : text.tunnelMode.reconnectOff}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
     
                     <div className="split-fields">
                       <label>
@@ -213,7 +250,12 @@ export function EditorPanel({
                     </div>
     
                     <p className={`inline-status ${proxyProbe?.reachable ? "ready" : ""}`}>
-                      {proxyProbe?.detail ?? text.editor.proxyHint}
+                      {proxyProbe?.detail ?? (mode === "autoRelease"
+                        ? text.tunnelMode.localProxyHint(
+                            draftProfile.localProxyProtocol.toUpperCase(),
+                            draftProfile.localProxyPort,
+                          )
+                        : text.editor.proxyHint)}
                     </p>
     
                     {proxyDiscovery?.candidates.length ? (
@@ -492,6 +534,9 @@ export function EditorPanel({
                         onChange={(event) => updateNumberField("reconnectIntervalSeconds", event)}
                       />
                     </label>
+                    {draftProfile.reconnectEnabled && (
+                      <span className="editor-toggle-desc">{text.editor.reconnectIntervalHint}</span>
+                    )}
     
                     <label>
                       {text.editor.remoteBindHost}
@@ -508,21 +553,25 @@ export function EditorPanel({
                       />
                     </label>
     
-                    <div className="preview-block">
-                      <div className="preview-header">
-                        <span>{text.editor.sshCommand}</span>
-                        <button
-                          type="button"
-                          onClick={handleCopySsh}
-                          className={recentCopy === "ssh" ? "copy-done" : undefined}
-                          aria-live="polite"
-                        >
-                          {recentCopy === "ssh" ? <Check size={14} /> : <Clipboard size={14} />}
-                          {recentCopy === "ssh" ? text.editor.copySshDone : text.editor.copySsh}
-                        </button>
+                    {sshPreview ? (
+                      <div className="preview-block">
+                        <div className="preview-header">
+                          <span>{text.editor.sshCommand}</span>
+                          <button
+                            type="button"
+                            onClick={handleCopySsh}
+                            className={recentCopy === "ssh" ? "copy-done" : undefined}
+                            aria-live="polite"
+                          >
+                            {recentCopy === "ssh" ? <Check size={14} /> : <Clipboard size={14} />}
+                            {recentCopy === "ssh" ? text.editor.copySshDone : text.editor.copySsh}
+                          </button>
+                        </div>
+                        <pre>{sshPreview}</pre>
                       </div>
-                      <pre>{sshPreview}</pre>
-                    </div>
+                    ) : (
+                      <p className="inline-status">{text.tunnelMode.managedCommand}</p>
+                    )}
 
                     <div className="preview-block">
                       <div className="preview-header">
@@ -550,6 +599,11 @@ export function EditorPanel({
               </div>
     
               <footer className="editor-actions">
+                {runningMode && runningMode !== mode && (
+                  <p className="inline-status mode-change-notice" role="status">
+                    {text.tunnelMode.restart(text.tunnelMode[runningMode])}
+                  </p>
+                )}
                 <button
                   className="save-button"
                   type="button"

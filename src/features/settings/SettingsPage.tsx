@@ -298,6 +298,9 @@ export function SettingsPage({
             <div>
               <strong>{text.settings.defaultReconnectEnabled}</strong>
               <span>{text.editor.reconnectEnabledHint}</span>
+              {appSettings.defaultProfile.reconnectEnabled && (
+                <span>{text.editor.reconnectIntervalHint}</span>
+              )}
             </div>
             <button
               className={`switch-button ${

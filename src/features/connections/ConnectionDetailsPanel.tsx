@@ -12,6 +12,7 @@ import {
 import type { LocaleText } from "../../i18n/localeText";
 import type { Profile, TunnelStatus } from "../../types/domain";
 import { displayProfileName, formatConnectionDuration, tunnelStatusLabel } from "../../lib/display";
+import { canCopySshCommand } from "../../lib/sshPreview";
 
 interface ConnectionDetailsPanelProps {
   text: LocaleText;
@@ -78,6 +79,8 @@ export function ConnectionDetailsPanel({
   const lastConnectedAt =
     selectedConnectionStatus?.lastConnectedAt ?? selectedConnection.lastConnectedAt;
   const pid = selectedConnectionStatus?.pid;
+  const runningMode = selectedConnectionStatus?.tunnelMode;
+  const canCopySsh = canCopySshCommand(selectedConnection, selectedConnectionStatus);
 
   return (
     <aside className="connection-details-panel" aria-label={text.connectionDetails.title}>
@@ -165,6 +168,17 @@ export function ConnectionDetailsPanel({
                   : text.table.socks5Proxy}
               </dd>
             </div>
+            {runningMode && (
+              <div>
+                <dt>{text.tunnelMode.label}</dt>
+                <dd>{text.tunnelMode[runningMode]}</dd>
+                {runningMode !== (selectedConnection.tunnelMode ?? "standard") ? (
+                  <dd className="tunnel-mode-help">{text.tunnelMode.restart(text.tunnelMode[runningMode])}</dd>
+                ) : !canCopySsh ? (
+                  <dd className="tunnel-mode-help">{text.tunnelMode.managedCommand}</dd>
+                ) : null}
+              </div>
+            )}
             <div>
               <dt>{text.connectionDetails.duration}</dt>
               <dd className="connection-duration-value">
@@ -187,18 +201,20 @@ export function ConnectionDetailsPanel({
               <Square size={16} />
               {text.connectionDetails.stop}
             </button>
-            <button
-              type="button"
-              className="toolbar-button"
-              onClick={async () => {
-                if (await copySshCommand(selectedConnection)) {
-                  flashCopy("ssh");
-                }
-              }}
-            >
-              {recentCopy === "ssh" ? <Check size={16} /> : <Terminal size={16} />}
-              {text.connectionDetails.copySshCommand}
-            </button>
+            {canCopySsh && (
+              <button
+                type="button"
+                className="toolbar-button"
+                onClick={async () => {
+                  if (await copySshCommand(selectedConnection)) {
+                    flashCopy("ssh");
+                  }
+                }}
+              >
+                {recentCopy === "ssh" ? <Check size={16} /> : <Terminal size={16} />}
+                {text.connectionDetails.copySshCommand}
+              </button>
+            )}
             <button
               type="button"
               className="toolbar-button"

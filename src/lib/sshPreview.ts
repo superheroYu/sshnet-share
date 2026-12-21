@@ -1,4 +1,4 @@
-import type { Profile } from "../types/domain";
+import type { Profile, TunnelStatus } from "../types/domain";
 
 export function buildServerCommand(profile: Profile) {
   const proxyUrl =
@@ -26,7 +26,15 @@ export function buildServerCommand(profile: Profile) {
   ].join("\n");
 }
 
-export function buildSshPreview(profile: Profile) {
+export function canCopySshCommand(profile: Profile, status?: TunnelStatus) {
+  return profile.tunnelMode !== "autoRelease" &&
+    !(status?.status === "running" && status.tunnelMode === "autoRelease");
+}
+
+export function buildSshPreview(profile: Profile, status?: TunnelStatus) {
+  if (!canCopySshCommand(profile, status)) {
+    return null;
+  }
   const privateKeyArg =
     profile.authMethod === "key" && profile.privateKeyPath.trim()
       ? [`  -i ${profile.privateKeyPath.trim()}`]
@@ -35,7 +43,7 @@ export function buildSshPreview(profile: Profile) {
   return [
     "ssh -N -T",
     "  -o ExitOnForwardFailure=yes",
-    "  -o ServerAliveInterval=30",
+    "  -o ServerAliveInterval=15",
     "  -o ServerAliveCountMax=3",
     profile.authMethod === "password" ? "  -o BatchMode=no" : "  -o BatchMode=yes",
     "  -o StrictHostKeyChecking=yes",

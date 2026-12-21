@@ -1,14 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppSettings, Profile, ResolvedColorMode, TunnelStatus } from "../types/domain";
+import type { AppSettings, Profile, ResolvedColorMode } from "../types/domain";
+import { useTunnelStatuses } from "./useTunnelStatuses";
 import { loadAppSettings, resolveColorMode } from "../lib/appSettings";
 import { localeText } from "../i18n/localeText";
-
-type TunnelStatusChangedEvent = {
-  profileId: string;
-  status: TunnelStatus;
-};
 
 const STATUS_POLL_INTERVAL_MS = 3000;
 
@@ -25,10 +21,10 @@ export function useFloatingController() {
     resolveColorMode(appSettings.colorMode),
   );
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [tunnelStatuses, setTunnelStatuses] = useState<Record<string, TunnelStatus>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const text = localeText[appSettings.language];
+  const { tunnelStatuses, refreshTunnelStatuses } = useTunnelStatuses(text);
 
   // Keep language / color mode in sync with the main window.
   useEffect(() => {
@@ -68,30 +64,8 @@ export function useFloatingController() {
     return () => media.removeEventListener("change", update);
   }, [appSettings.colorMode]);
 
-  // Load profiles + poll statuses, and react to live status events.
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
-
-    async function refreshStatuses(targetProfiles: Profile[]) {
-      const pairs = await Promise.all(
-        targetProfiles.map(async (profile) => {
-          try {
-            const status = await invoke<TunnelStatus>("get_tunnel_status", {
-              profileId: profile.id,
-            });
-            return [profile.id, status] as const;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      if (disposed) {
-        return;
-      }
-      const incoming = Object.fromEntries(pairs.filter(Boolean) as [string, TunnelStatus][]);
-      setTunnelStatuses((current) => ({ ...current, ...incoming }));
-    }
 
     async function loadProfiles() {
       try {
@@ -100,37 +74,19 @@ export function useFloatingController() {
           return;
         }
         setProfiles(stored);
-        void refreshStatuses(stored);
+        refreshTunnelStatuses(stored);
       } catch {
         // Leave the overlay empty until the next poll succeeds.
       }
     }
 
     void loadProfiles();
-
-    void listen<TunnelStatusChangedEvent>("sshnet-status-changed", ({ payload }) => {
-      if (!payload?.profileId || !payload.status) {
-        return;
-      }
-      setTunnelStatuses((current) => ({
-        ...current,
-        [payload.profileId]: payload.status,
-      }));
-    }).then((handler) => {
-      if (disposed) {
-        handler();
-      } else {
-        unlisten = handler;
-      }
-    });
-
     const timer = window.setInterval(() => {
       void loadProfiles();
     }, STATUS_POLL_INTERVAL_MS);
 
     return () => {
       disposed = true;
-      unlisten?.();
       window.clearInterval(timer);
     };
   }, []);

@@ -120,6 +120,29 @@
   color: inherit;
 }
 
+.segmented-control.tunnel-mode-options button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 34px;
+  padding: var(--space-1) var(--space-2);
+}
+
+.tunnel-mode-options button.active svg {
+  color: var(--color-accent);
+}
+
+.tunnel-mode-help {
+  color: var(--color-text-secondary);
+  font: var(--weight-regular) var(--text-sm) / 1.5 var(--font-sans);
+}
+
+.tunnel-mode-help span {
+  display: block;
+  margin-top: var(--space-1);
+}
+
 .form-error {
   margin: 0;
   padding: var(--space-3) var(--space-3);
@@ -284,6 +307,11 @@
   color: var(--color-success);
   border-color: var(--color-success-border);
   background: var(--color-success-soft);
+}
+
+.inline-status.mode-change-notice {
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-soft);
 }
 
 /* ============================================================

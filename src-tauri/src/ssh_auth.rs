@@ -40,13 +40,37 @@ pub(super) fn resolve_auth_secret(
 }
 
 pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<String> {
-    let mut args = vec![
-        "-N".to_string(),
-        "-T".to_string(),
+    let standard = profile.tunnel_mode == TunnelMode::Standard;
+    let mut args: Vec<String> = if standard {
+        // Wait for OpenSSH's acknowledgement of the exact -R listener.
+        vec!["-N", "-T", "-v", "-o", "ExitOnForwardFailure=yes"]
+    } else {
+        // The helper owns the port. Do not inherit another forward or allow
+        // terminal processing, connection sharing or agent forwarding.
+        vec![
+            "-T",
+            "-S",
+            "none",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ForwardX11=no",
+            "-o",
+            "EscapeChar=none",
+            "-o",
+            "StdinNull=no",
+        ]
+    }
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    args.extend([
         "-o".to_string(),
-        "ExitOnForwardFailure=yes".to_string(),
-        "-o".to_string(),
-        "ServerAliveInterval=30".to_string(),
+        "ServerAliveInterval=15".to_string(),
         "-o".to_string(),
         "ServerAliveCountMax=3".to_string(),
         "-o".to_string(),
@@ -63,10 +87,9 @@ pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<
         format!("HostKeyAlias={}", host_key_alias(profile)),
         "-o".to_string(),
         format!("ConnectTimeout={}", profile.connect_timeout_seconds),
-    ];
+    ]);
 
     if matches!(profile.auth_method, AuthMethod::Password) {
-        args.push("-v".to_string());
         args.extend([
             "-o".to_string(),
             "PreferredAuthentications=password,keyboard-interactive".to_string(),
@@ -77,18 +100,19 @@ pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<
         ]);
     }
 
-    args.extend([
-        "-R".to_string(),
-        format!(
-            "{}:{}:{}:{}",
-            profile.remote_bind_host,
-            profile.remote_proxy_port,
-            profile.local_proxy_host,
-            profile.local_proxy_port
-        ),
-        "-p".to_string(),
-        profile.ssh_port.to_string(),
-    ]);
+    if standard {
+        args.extend([
+            "-R".to_string(),
+            format!(
+                "{}:{}:{}:{}",
+                profile.remote_bind_host,
+                profile.remote_proxy_port,
+                profile.local_proxy_host,
+                profile.local_proxy_port
+            ),
+        ]);
+    }
+    args.extend(["-p".to_string(), profile.ssh_port.to_string()]);
 
     if matches!(&profile.auth_method, AuthMethod::Key)
         && !profile.private_key_path.trim().is_empty()
@@ -100,6 +124,9 @@ pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<
     args.push("-l".to_string());
     args.push(profile.ssh_user.trim().to_string());
     args.push(profile.ssh_host.trim().to_string());
+    if !standard {
+        args.push(lease_command(profile.remote_proxy_port));
+    }
     args
 }
 

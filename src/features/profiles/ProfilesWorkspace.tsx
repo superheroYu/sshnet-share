@@ -21,8 +21,10 @@ import {
 } from "lucide-react";
 import type { LocaleText } from "../../i18n/localeText";
 import type { LanguageSetting, Profile, TunnelStatus } from "../../types/domain";
+import { isStoppableTunnelStatus } from "../../types/domain";
 import {
   displayProfileName,
+  displayReconnectDetail,
   displayTunnelDetail,
   formatConnectionDuration,
   formatLastConnection,
@@ -153,6 +155,9 @@ export function ProfilesWorkspace({
   }, [isConnectionsView, hasRunningConnections]);
 
   const isEmptyConnectionsView = isConnectionsView && runningCount === 0;
+  const selectionStopping = visibleSelectedProfiles.some(
+    (profile) => tunnelStatuses[profile.id]?.status === "stopping",
+  );
   const { activeProxyCount, activeSshServerCount } = useMemo(() => {
     const runningProfiles = profiles.filter((profile) => tunnelStatuses[profile.id]?.status === "running");
     return {
@@ -227,7 +232,7 @@ export function ProfilesWorkspace({
                           className="toolbar-button"
                           type="button"
                           onClick={() => startProfiles()}
-                          disabled={isBusy || !hasVisibleSelection || invalidSelectedProfileNames.length > 0}
+                          disabled={isBusy || !hasVisibleSelection || selectionStopping || invalidSelectedProfileNames.length > 0}
                         >
                           <Play size={16} />
                           {text.toolbar.start}
@@ -236,7 +241,7 @@ export function ProfilesWorkspace({
                           className="toolbar-button"
                           type="button"
                           onClick={() => stopProfiles()}
-                          disabled={isBusy || !hasVisibleSelection}
+                          disabled={isBusy || !hasVisibleSelection || selectionStopping}
                         >
                           <Square size={16} />
                           {text.toolbar.stop}
@@ -263,7 +268,7 @@ export function ProfilesWorkspace({
                           className="toolbar-button"
                           type="button"
                           onClick={deleteSelectedProfiles}
-                          disabled={isBusy || !hasVisibleSelection}
+                          disabled={isBusy || !hasVisibleSelection || selectionStopping}
                         >
                           <Trash2 size={16} />
                           {text.toolbar.delete}
@@ -398,6 +403,17 @@ export function ProfilesWorkspace({
                           : "drag-over-above"
                         : "";
                       const isRunning = status?.status === "running";
+                      const mode = isRunning ? status.tunnelMode : (profile.tunnelMode ?? "standard");
+                      const canStop = isStoppableTunnelStatus(status?.status);
+                      const actionLabel = isRunning
+                        ? text.table.stopProfile
+                        : status?.status === "reconnecting"
+                          ? text.table.cancelReconnect
+                          : canStop ? text.table.cancelStart : text.table.startProfile;
+                      const retry = status?.status === "reconnecting"
+                        ? displayReconnectDetail(status.detail, text)
+                        : undefined;
+                      const detail = retry?.title ?? displayTunnelDetail(status, text);
                       const lastConnectedAt = status?.lastConnectedAt ?? profile.lastConnectedAt;
                       const profileDisplayName = displayProfileName(profile.name, text);
                       const isFocused = isConnectionsView
@@ -524,16 +540,14 @@ export function ProfilesWorkspace({
                           <div className="name-cell">
                             <strong>{profileDisplayName}</strong>
                             <span>
-                              SSH -{" "}
-                              {profile.localProxyProtocol === "http"
-                                ? text.table.httpProxy
-                                : text.table.socks5Proxy}
+                              SSH · {profile.localProxyProtocol.toUpperCase()}
+                              {mode && ` · ${text.tunnelMode[mode]}`}
                             </span>
                           </div>
-                          <div className={`status-cell ${statusClass(profile)}`}>
+                          <div className={`status-cell ${statusClass(profile)}`} title={detail}>
                             <span />
                             <strong>{tunnelStatusLabel(status?.status, text)}</strong>
-                            <small>{displayTunnelDetail(status, text)}</small>
+                            <small>{retry?.label ?? detail}</small>
                           </div>
                           <span>{profile.localProxyPort}</span>
                           <span>
@@ -555,18 +569,19 @@ export function ProfilesWorkspace({
                                   : "-"}
                           </span>
                           <button
-                            className={`row-play ${isRunning ? "stop" : ""}`}
+                            className={`row-play ${canStop ? "stop" : ""}`}
                             type="button"
                             onClick={(event) => {
                               event.stopPropagation();
-                              void (isRunning ? stopProfiles([profile]) : startProfiles([profile]));
+                              void (canStop ? stopProfiles([profile]) : startProfiles([profile]));
                             }}
-                            title={isRunning ? text.table.stopProfile : text.table.startProfile}
-                            aria-label={isRunning ? text.table.stopProfile : text.table.startProfile}
+                            title={actionLabel}
+                            aria-label={actionLabel}
                             disabled={
                               isBusy ||
+                              status?.status === "stopping" ||
                               Boolean(
-                                !isRunning &&
+                                !canStop &&
                                   firstProfileValidationError(
                                     profile.id === draftProfile.id ? draftProfile : profile,
                                     profiles,
@@ -575,7 +590,7 @@ export function ProfilesWorkspace({
                               )
                             }
                           >
-                            {isRunning ? <Square size={14} /> : <Play size={14} />}
+                            {canStop ? <Square size={14} /> : <Play size={14} />}
                           </button>
                         </div>
                       );

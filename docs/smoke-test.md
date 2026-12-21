@@ -136,6 +136,12 @@ The updater endpoint is `https://github.com/superheroYu/sshnet-share/releases/la
 3. Confirm download/install requires the user to press the install button.
 4. If testing with a real release endpoint, confirm update events appear in the notification stream.
 
+## Tunnel recovery
+
+1. Run both [Windows loopback tests](ssh-loopback.md) to verify retry on a busy remote port after a disconnect or loss of SSH responses.
+2. Start two trusted test profiles with auto reconnect enabled. Stop one manually. Exit the app from the tray, then relaunch it. Only the other profile should reconnect.
+3. Cancel a pending connection while a second profile is running. Confirm the second profile remains responsive and the cancelled connection stays stopped on relaunch.
+
 ## Out Of Scope For Pre-Release
 
 These are post-release feedback items:
@@ -149,5 +155,4 @@ These are post-release feedback items:
 - Network disconnect/recovery over long periods.
 - Sleep/wake over long periods.
 - Server reboot.
-- Remote port occupied after reconnect.
 - Multi-hour or multi-day reconnect stability.

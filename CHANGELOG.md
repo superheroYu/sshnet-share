@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4 - 2026-12-22
+
+- Added per-profile auto-release tunnels alongside the default OpenSSH reverse forwarding mode. A user-level Python helper releases its own loopback listener when heartbeat replies stop.
+- Prioritized heartbeat frames and limited outstanding data across each connection. Slow streams have separate write credits. The helper handles connection resets and briefly queues bursts at the 64-stream limit.
+- Restored eligible tunnels on app startup. Temporary helper errors during recovery retain the restart record. A bounded wait reconciles SSH exit status with stderr, and remote command errors no longer erase saved passwords.
+- Recognized HTTP and SOCKS5 authentication challenges during startup. Added specific diagnostics for proxy timeouts, shell output and helper launch errors.
+- Added repeatable desktop, proxy, slow-link and real OpenSSH loopback tests. See the [review guide](docs/stability-0.1.4.md).
+
+## 0.1.3 - 2026-07-16
+
+- Added drag-and-drop reordering and move buttons for saved profiles.
+
 ## 0.1.2 - 2026-06-20
 
 - Added a floating status overlay: a frameless, always-on-top translucent window that shows each connection's live status, ports, and uptime. Toggle it from the title bar button, the Settings page, or the tray menu.
