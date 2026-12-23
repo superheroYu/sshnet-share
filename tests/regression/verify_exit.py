@@ -1,4 +1,4 @@
-"""Fable's Windows OpenSSH early-exit checks, with stdin open and no desktop app."""
+"""Windows OpenSSH early-exit checks, with stdin open and no desktop app."""
 
 import asyncio
 import os
@@ -62,7 +62,7 @@ async def check(folder, port, text, status):
 
 
 async def main():
-    with tempfile.TemporaryDirectory(prefix="sshnet_fable_exit_") as temp:
+    with tempfile.TemporaryDirectory(prefix="sshnet_regression_exit_") as temp:
         folder = Path(temp)
         key, public = loop.prepare_keys(folder)
         requests = []

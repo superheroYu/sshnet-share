@@ -48,6 +48,9 @@ pub(super) struct SshStartupOutput {
     pub(super) signal: Option<SshStartupSignal>,
     pub(super) recent_logs: Vec<String>,
     pub(super) exit_code: Option<i32>,
+    pub(super) command_sent: Option<Instant>,
+    pub(super) session_ended: bool,
+    pub(super) host_key_rejected: bool,
     stalled: bool,
 }
 
@@ -84,6 +87,22 @@ impl SshStartupOutput {
     }
 
     pub(super) fn observe(&mut self, line: String, port: u16) {
+        // A remote command shares stderr with ssh.exe. Keep phase information
+        // independently of the short diagnostic tail, without storing the command.
+        if line.starts_with("debug1: Sending command: ") {
+            self.command_sent.get_or_insert_with(Instant::now);
+            self.signal.get_or_insert(SshStartupSignal::Authenticated);
+            return;
+        }
+        if self.signal.is_none() && ssh_host_key_failure(&line.to_ascii_lowercase()) {
+            self.host_key_rejected = true;
+        }
+        if line.starts_with("debug1: Exit status ")
+            || line.starts_with("debug1: client_input_channel_req: channel 0 rtype exit-")
+            || line.starts_with("debug1: channel 0: free: client-session")
+        {
+            self.session_ended = true;
+        }
         match ssh_startup_signal(&line) {
             Some(SshStartupSignal::RemoteForwardReady(p)) if p == port => {
                 self.signal = Some(SshStartupSignal::RemoteForwardReady(p));
@@ -103,7 +122,8 @@ impl SshStartupOutput {
 
     pub(super) fn failure_kind(&self, port: u16) -> StartFailureKind {
         let joined = self.recent_logs.join("\n").to_ascii_lowercase();
-        if ssh_logs_indicate_auth_failure(&joined)
+        if self.host_key_rejected
+            || ssh_logs_indicate_auth_failure(&joined)
             || ssh_host_key_failure(&joined)
             || forwarding_prohibited(&joined)
         {
@@ -180,7 +200,10 @@ pub(super) fn ssh_startup_signal(line: &str) -> Option<SshStartupSignal> {
             .map(SshStartupSignal::RemoteForwardReady);
     }
 
-    if lower.contains("authenticated to ") || lower.contains("authentication succeeded") {
+    if lower.starts_with("authenticated to ")
+        || lower.starts_with("debug1: authentication succeeded")
+        || lower.starts_with("authentication succeeded")
+    {
         return Some(SshStartupSignal::Authenticated);
     }
 
@@ -270,13 +293,31 @@ pub(super) fn ssh_logs_indicate_auth_failure(joined_lowercase_logs: &str) -> boo
     // Bare permission errors also occur when the transport, a file, or the
     // remote shell denies access. Require a recognizable SSH login diagnostic.
     joined_lowercase_logs.lines().any(|line| {
+        let message = match line.rsplit_once(": ") {
+            Some((peer, text)) if peer.contains('@') => text,
+            _ => line,
+        };
         !is_ssh_connect_error(line)
             && (line.ends_with("number of password prompts exceeded")
                 || line.ends_with("too many authentication failures")
                 || line == "permission denied, please try again."
-                || ((line.starts_with("permission denied (")
-                    || line.contains(": permission denied ("))
-                    && line.trim_end_matches('.').ends_with(')')))
+                || message
+                    .strip_prefix("permission denied (")
+                    .and_then(|methods| methods.trim_end_matches('.').strip_suffix(')'))
+                    .is_some_and(|methods| {
+                        methods.split(',').any(|method| {
+                            matches!(
+                                method,
+                                "publickey"
+                                    | "password"
+                                    | "keyboard-interactive"
+                                    | "hostbased"
+                                    | "gssapi-with-mic"
+                                    | "gssapi-keyex"
+                                    | "none"
+                            )
+                        })
+                    }))
     })
 }
 
@@ -288,6 +329,7 @@ pub(super) fn should_forget_saved_password(profile: &Profile, output: &SshStartu
         && profile.remember_ssh_password
         && output.exit_code == Some(255)
         && output.signal.is_none()
+        && !output.host_key_rejected
         && ssh_logs_indicate_auth_failure(&output.recent_logs.join("\n").to_ascii_lowercase())
 }
 

@@ -13,6 +13,7 @@ import type { LocaleText } from "../../i18n/localeText";
 import type { Profile, TunnelStatus } from "../../types/domain";
 import { displayProfileName, formatConnectionDuration, tunnelStatusLabel } from "../../lib/display";
 import { canCopySshCommand } from "../../lib/sshPreview";
+import { endpointChanged, runningEndpoint } from "../../lib/profile";
 
 interface ConnectionDetailsPanelProps {
   text: LocaleText;
@@ -80,7 +81,12 @@ export function ConnectionDetailsPanel({
     selectedConnectionStatus?.lastConnectedAt ?? selectedConnection.lastConnectedAt;
   const pid = selectedConnectionStatus?.pid;
   const runningMode = selectedConnectionStatus?.tunnelMode;
+  const runningFlow = runningMode === "autoRelease" ? selectedConnectionStatus?.flowControl : null;
   const canCopySsh = canCopySshCommand(selectedConnection, selectedConnectionStatus);
+  const endpoint = runningEndpoint(selectedConnection, selectedConnectionStatus);
+  const changed = endpointChanged(selectedConnection, endpoint);
+  // Only command previews use merged display fields. Editing always opens the saved profile.
+  const commandTarget = { ...selectedConnection, ...endpoint };
 
   return (
     <aside className="connection-details-panel" aria-label={text.connectionDetails.title}>
@@ -134,12 +140,17 @@ export function ConnectionDetailsPanel({
             <div>
               <dt>{text.connectionDetails.profileName}</dt>
               <dd>{profileDisplayName}</dd>
+              {changed && (
+                <dd className="inline-status endpoint-change-notice" role="status">
+                  {text.connectionDetails.endpointPending}
+                </dd>
+              )}
             </div>
             <div>
               <dt>{text.connectionDetails.localProxy}</dt>
               <dd>
                 <code>
-                  {selectedConnection.localProxyHost}:{selectedConnection.localProxyPort}
+                  {endpoint.localProxyHost}:{endpoint.localProxyPort}
                 </code>
               </dd>
             </div>
@@ -147,8 +158,7 @@ export function ConnectionDetailsPanel({
               <dt>{text.connectionDetails.sshServer}</dt>
               <dd>
                 <code>
-                  {selectedConnection.sshUser}@{selectedConnection.sshHost}:
-                  {selectedConnection.sshPort}
+                  {endpoint.sshUser}@{endpoint.sshHost}:{endpoint.sshPort}
                 </code>
               </dd>
             </div>
@@ -156,18 +166,24 @@ export function ConnectionDetailsPanel({
               <dt>{text.connectionDetails.remoteEndpoint}</dt>
               <dd>
                 <code>
-                  {selectedConnection.remoteBindHost}:{selectedConnection.remoteProxyPort}
+                  {endpoint.remoteBindHost}:{endpoint.remoteProxyPort}
                 </code>
               </dd>
             </div>
             <div>
               <dt>{text.connectionDetails.mode}</dt>
               <dd>
-                {selectedConnection.localProxyProtocol === "http"
+                {endpoint.localProxyProtocol === "http"
                   ? text.table.httpProxy
                   : text.table.socks5Proxy}
               </dd>
             </div>
+            {endpoint.localProxyProtocol === "http" && (
+              <div>
+                <dt>{text.connectionDetails.unverifiedPermission}</dt>
+                <dd>{endpoint.allowUnverifiedProxy ? text.settings.enabled : text.settings.disabled}</dd>
+              </div>
+            )}
             {runningMode && (
               <div>
                 <dt>{text.tunnelMode.label}</dt>
@@ -176,7 +192,18 @@ export function ConnectionDetailsPanel({
                   <dd className="tunnel-mode-help">{text.tunnelMode.restart(text.tunnelMode[runningMode])}</dd>
                 ) : !canCopySsh ? (
                   <dd className="tunnel-mode-help">{text.tunnelMode.managedCommand}</dd>
-                ) : null}
+                ) : (
+                  <dd className="tunnel-mode-help">{text.editor.sshCommandHint}</dd>
+                )}
+              </div>
+            )}
+            {runningFlow && (
+              <div>
+                <dt>{text.editor.flowControl}</dt>
+                <dd>{text.editor.flowOptions[runningFlow]}</dd>
+                {selectedConnection.tunnelMode === runningMode && selectedConnection.flowControl !== runningFlow && (
+                  <dd className="tunnel-mode-help">{text.editor.restartForChanges}</dd>
+                )}
               </div>
             )}
             <div>
@@ -206,7 +233,7 @@ export function ConnectionDetailsPanel({
                 type="button"
                 className="toolbar-button"
                 onClick={async () => {
-                  if (await copySshCommand(selectedConnection)) {
+                  if (await copySshCommand(commandTarget)) {
                     flashCopy("ssh");
                   }
                 }}
@@ -219,7 +246,7 @@ export function ConnectionDetailsPanel({
               type="button"
               className="toolbar-button"
               onClick={async () => {
-                if (await copyServerCommand(selectedConnection)) {
+                if (await copyServerCommand(commandTarget)) {
                   flashCopy("server");
                 }
               }}

@@ -21,7 +21,12 @@ import {
 import type { AppController } from "../../hooks/useAppController";
 import type { Profile } from "../../types/domain";
 import { APP_INFO } from "../../lib/appInfo";
-import { displayProfileName, formatHostKeyFingerprint } from "../../lib/display";
+import {
+  displayBackendDetail,
+  displayError,
+  displayProfileName,
+  formatHostKeyFingerprint,
+} from "../../lib/display";
 import { ConnectionDetailsPanel } from "../connections/ConnectionDetailsPanel";
 import { EditorPanel } from "../editor/EditorPanel";
 import { LogControls } from "../logViewer/LogControls";
@@ -38,12 +43,16 @@ export function AppView({ controller }: { controller: AppController }) {
     useState<Profile | null>(null);
   const [isClearLogsConfirmOpen, setIsClearLogsConfirmOpen] = useState(false);
   const [deleteConfirmProfiles, setDeleteConfirmProfiles] = useState<Profile[] | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const changeSectionRef = useRef<AppController["changeSection"] | null>(null);
   const {
     activeSection,
     appSettings,
     resolvedColorMode,
     profiles,
+    profilesLoaded,
+    isLoadingProfiles,
+    loadProfilesError,
     selectedProfileId,
     selectedConnection,
     selectedConnectionId,
@@ -53,6 +62,7 @@ export function AppView({ controller }: { controller: AppController }) {
     draftProfile,
     isDirty,
     isSaving,
+    saveError,
     editorTab,
     searchQuery,
     tunnelStatuses,
@@ -108,7 +118,7 @@ export function AppView({ controller }: { controller: AppController }) {
     hasSingleVisibleSelection,
     canReorderProfiles,
     setEditorTab,
-    setIsEditorOpen,
+    closeEditor,
     setSearchQuery,
     setRuntimeLogMode,
     toggleFloatingWindow,
@@ -127,7 +137,7 @@ export function AppView({ controller }: { controller: AppController }) {
     stopProfiles,
     editSelectedProfile,
     copyProfile,
-    deleteSelectedProfiles,
+    deleteProfiles,
     toggleSelectAll,
     toggleSelected,
     selectProfile,
@@ -135,6 +145,7 @@ export function AppView({ controller }: { controller: AppController }) {
     clearSelectedConnection,
     reorderProfiles,
     moveProfile,
+    retryLoadProfiles,
     openProfileEditor,
     viewProfileLogs,
     statusClass,
@@ -170,6 +181,15 @@ export function AppView({ controller }: { controller: AppController }) {
     cancelSshPassword,
   } = controller;
 
+  const [lastReadWarning, setLastReadWarning] = useState(0);
+  const latestWarning = appEvents.reduce(
+    (id, event) => event.level === "WARN" || event.level === "ERROR" ? Math.max(id, event.id) : id,
+    0,
+  );
+  useEffect(() => {
+    if (openWindowPanel === "notifications") setLastReadWarning(latestWarning);
+  }, [latestWarning, openWindowPanel]);
+
   function requestClearLogs() {
     setIsClearLogsConfirmOpen(true);
   }
@@ -183,12 +203,18 @@ export function AppView({ controller }: { controller: AppController }) {
     if (!visibleSelectedProfiles.length) {
       return;
     }
+    setDeleteError(null);
     setDeleteConfirmProfiles(visibleSelectedProfiles);
   }
 
-  function confirmDeleteSelectedProfiles() {
+  async function confirmDeleteProfiles(targets: Profile[]) {
     setDeleteConfirmProfiles(null);
-    void deleteSelectedProfiles();
+    const error = await deleteProfiles(targets);
+    if (error !== null) {
+      // The profiles are still there. Ask again, so that the reason is visible without the log.
+      setDeleteError(error);
+      setDeleteConfirmProfiles(targets);
+    }
   }
 
   useEffect(() => {
@@ -343,6 +369,7 @@ export function AppView({ controller }: { controller: AppController }) {
           <div className="window-tool-item">
             <button
               type="button"
+              className={latestWarning > lastReadWarning ? "has-unread-warning" : undefined}
               title={text.window.notifications}
               aria-expanded={openWindowPanel === "notifications"}
               onClick={() =>
@@ -369,8 +396,13 @@ export function AppView({ controller }: { controller: AppController }) {
                         <span className="event-time">
                           {formatAppEventTime(event.timestampMs, appSettings.language)}
                         </span>
-                        <strong>{event.title}</strong>
-                        <p>{event.message}</p>
+                        <strong>{displayBackendDetail(event.title, text)}</strong>
+                        {event.profileId && (
+                          <span className="event-profile">
+                            {displayProfileName(profiles.find((p) => p.id === event.profileId)?.name ?? "", text)}
+                          </span>
+                        )}
+                        <p>{displayBackendDetail(event.message, text)}</p>
                       </article>
                     ))}
                   </div>
@@ -519,6 +551,7 @@ export function AppView({ controller }: { controller: AppController }) {
                 <strong>{text.window.more}</strong>
                 <button
                   type="button"
+                  disabled={!profilesLoaded}
                   onClick={() => {
                     void createNewProfile();
                     setOpenWindowPanel(null);
@@ -612,6 +645,9 @@ export function AppView({ controller }: { controller: AppController }) {
             <ProfilesWorkspace
               text={text}
               profiles={profiles}
+              profilesLoaded={profilesLoaded}
+              isLoadingProfiles={isLoadingProfiles}
+              loadProfilesError={loadProfilesError}
               visibleProfiles={visibleProfiles}
               selectedIds={selectedIds}
               selectedProfileId={selectedProfileId}
@@ -630,6 +666,7 @@ export function AppView({ controller }: { controller: AppController }) {
               canReorder={canReorderProfiles}
               reorderProfiles={reorderProfiles}
               moveProfile={moveProfile}
+              retryLoadProfiles={retryLoadProfiles}
               createNewProfile={createNewProfile}
               startProfiles={startProfiles}
               stopProfiles={stopProfiles}
@@ -714,12 +751,13 @@ export function AppView({ controller }: { controller: AppController }) {
             text={text}
             isDirty={isDirty}
             isSaving={isSaving}
+            saveError={saveError}
             isBusy={isBusy}
             isProbingProxy={isProbingProxy}
             isDiscoveringProxy={isDiscoveringProxy}
             editorTab={editorTab}
             setEditorTab={setEditorTab}
-            setIsEditorOpen={setIsEditorOpen}
+            closeEditor={closeEditor}
             draftProfile={draftProfile}
             tunnelStatus={tunnelStatuses[draftProfile.id]}
             draftValidationError={draftValidationError}
@@ -832,11 +870,20 @@ export function AppView({ controller }: { controller: AppController }) {
               </h2>
               <p>{text.messages.confirmDeleteProfilesDescription(deleteConfirmProfiles.length)}</p>
             </div>
+            {deleteError !== null ? (
+              <div className="form-error" role="alert">
+                {text.messages.saveProfilesFailed(displayError(deleteError, text))}
+              </div>
+            ) : null}
             <div className="dialog-actions">
               <button autoFocus type="button" onClick={() => setDeleteConfirmProfiles(null)}>
                 {text.messages.confirmDeleteProfilesCancel}
               </button>
-              <button className="danger-button" type="button" onClick={confirmDeleteSelectedProfiles}>
+              <button
+                className="danger-button"
+                type="button"
+                onClick={() => void confirmDeleteProfiles(deleteConfirmProfiles)}
+              >
                 {text.messages.confirmDeleteProfilesSubmit}
               </button>
             </div>

@@ -2,13 +2,15 @@
 
 Date: 2026-12-21
 
-This guide explains how to verify proxy traffic, port ownership, and recovery after a lost connection on a development machine. All test endpoints use the local loopback interface. The test proxies handle the HTTP CONNECT probe locally. The tests require no production server account, external proxy, administrator privileges, or changes to the SSH service configuration.
+This guide explains how to verify proxy traffic, port ownership, and recovery after a lost connection on a development machine. All endpoints use the local loopback interface. The tests require no production server account, external proxy, administrator privileges, or changes to the SSH service configuration.
 
 ## Verification Results
 
-See the [0.1.4 stability review](stability-0.1.4.md) for the current results. The table below preserves the earlier development baseline for comparison.
+See the [`0.1.5` release guide](stability-0.1.5.md) for the flow control settings, proxy checks and current verification.
 
-| Scenario | Earlier Development Results |
+The [stability review of `0.1.4`](stability-0.1.4.md) covers the previous release. The table below shows measurements from before that release.
+
+| Scenario | Earlier Results |
 | --- | --- |
 | Three profiles in mixed modes | All 9 concurrent connections passed byte-for-byte checks in each round. The rounds covered initial startup, recovery after a lost connection, and an application restart with one additional handshake failure. |
 | Auto-release HTTP | The listener returned about 5 seconds after an explicit disconnect. When the test simulated a lost connection without EOF, the port became available for rebinding after about 60.05 seconds. The client restored the listener after about 65.61 seconds. |
@@ -61,14 +63,10 @@ wsl.exe -d Ubuntu-22.04 --exec /usr/bin/python3 -I -B tests/ssh_lease_helper.py 
 ## Code Review Checklist
 
 - [Profiles and processes](../src-tauri/src/app.rs) support two values for `tunnelMode`, `standard` and `autoRelease`. Older profiles without this field default to standard mode. Changing modes invalidates the previous recovery record. The backend reports the active mode separately in the runtime status.
-- [SSH options](../src-tauri/src/ssh_auth.rs) disable connection sharing and SSH forwarding in auto-release mode. The noninteractive remote command embeds only the bundled script and the validated decimal port number. It never includes the profile name, login password, or local proxy address.
-- The [Rust transport](../src-tauri/src/lease.rs) and [Python helper](../src-tauri/src/lease_helper.py) exchange binary frames over SSH standard input and output. Each frame contains a 1-byte type, a 4-byte identifier, a 4-byte payload length, and the payload. Integers use network byte order. Each data frame carries up to 16 KiB of proxy traffic. In 0.1.4 each direction allows up to 16 frames awaiting connection credit (`G`) across the SSH connection and up to 16 frames awaiting write credit (`W`) per TCP stream. Logs stay separate from the binary stream.
-- The helper listens only on `127.0.0.1` and allows only one outstanding random heartbeat challenge at a time. In auto-release mode the client connects only to the configured local proxy port. Each helper tracks its own lease and terminates only its own process. A port conflict never triggers action against another process.
+- [SSH options](../src-tauri/src/ssh_auth.rs) disable connection sharing and SSH forwarding in auto-release mode. The noninteractive remote command embeds the bundled script, the validated decimal port number and a fixed optional flag (`--throughput` or `--weak-network`). It never includes the profile name, login password, or local proxy address.
+- The [Rust transport](../src-tauri/src/lease.rs) and [Python helper](../src-tauri/src/lease_helper.py) exchange binary frames over SSH standard input and output. Each frame contains a 1-byte type, a 4-byte identifier, a 4-byte payload length, and the payload. Integers use network byte order. Each data frame carries up to 16 KiB of proxy traffic. The connection-wide credit (`G`) limits unacknowledged frames per direction to 16 by default, 8 on Weak network and 64 on High throughput. Each stream has four private write credits (`W`), with a shared pool of 256. Recent write completions influence additional borrowing. Logs stay separate from the binary stream.
+- The helper listens only on `127.0.0.1` and allows only one outstanding random heartbeat challenge at a time. The client connects only to the configured local proxy port. Each helper tracks its own lease and terminates only its own process. A port conflict never triggers action against another process.
 - [Recovery and retries](../src-tauri/src/tunnel_reconnect.rs) follow each profile's reconnect settings. Automatic recovery requires auto reconnect to be enabled and credentials suitable for unattended authentication. A listener left behind by a standard tunnel still belongs to its original SSH connection. Auto-release mode cannot take it over retroactively.
-
-### Proxy Selection
-
-The application sends `CONNECT example.com:443` to the local HTTP proxy. A real proxy may contact that destination. Auto-release accepts status 2xx or 407 as protocol evidence. A successful status alone cannot prove that the service forwards traffic. Standard mode can select a different local proxy if it cannot recognize the configured endpoint. Check the selected proxy before using the tunnel. Other users on the server may be able to access its loopback port.
 
 ## Additional Regression Checks
 

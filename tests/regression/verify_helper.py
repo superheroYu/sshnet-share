@@ -1,4 +1,4 @@
-"""Fable's independent helper checks. Only the product helper and local loopback sockets."""
+"""Independent helper checks. Only the product helper and local loopback sockets."""
 
 import argparse
 import base64
@@ -56,7 +56,7 @@ def helper_process(helper, timeout):
         port = probe.getsockname()[1]
     source = base64.b64encode(helper.read_bytes()).decode("ascii")
     code = f'import base64;exec(base64.b64decode("{source}"))'
-    with tempfile.TemporaryDirectory(prefix="sshnet_fable_helper_") as home:
+    with tempfile.TemporaryDirectory(prefix="sshnet_regression_helper_") as home:
         env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "SystemDrive") if key in os.environ}
         env.update({key: home for key in ("HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA")})
         with subprocess.Popen(
@@ -162,7 +162,7 @@ def starve(helper, streams, rate, duration):
             rng = random.Random(stream)
             with suppress(OSError):
                 while not stop.is_set():
-                    client.sendall(rng.randbytes(65536))
+                    client.sendall(rng.getrandbits(65536 * 8).to_bytes(65536, "little"))
 
         threads = [threading.Thread(target=feed, args=item, daemon=True) for item in sockets.items()]
         rng = {sid: random.Random(sid) for sid in sockets}
@@ -185,7 +185,7 @@ def starve(helper, streams, rate, duration):
                     send(proc, b"W", sid)
                     pending = expected[sid]
                     if len(pending) < len(data):
-                        pending.extend(rng[sid].randbytes(65536))
+                        pending.extend(rng[sid].getrandbits(65536 * 8).to_bytes(65536, "little"))
                     require(pending[:len(data)] == data, f"Bad payload for {sid} at {counts[sid]}")
                     del pending[:len(data)]
                     counts[sid] += len(data)

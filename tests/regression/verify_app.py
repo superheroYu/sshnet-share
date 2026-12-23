@@ -1,10 +1,10 @@
-"""Fable's independent app-level checks. Windows disposable smoke build only.
+"""Independent app-level checks. Windows disposable smoke build only.
 
 Drives the disposable smoke build produced by tests/run_ssh_app_smoke.py (real
 scheduler, real Windows ssh.exe, real helper bytes) against a loopback AsyncSSH
 server. Nothing here touches the installed app, the real network or any server.
 
-See tests/fable/README.md for isolation, scenarios and timing.
+See tests/regression/README.md for isolation, scenarios and timing.
 """
 
 import argparse
@@ -219,11 +219,12 @@ def local_proxy(protocol, state, flavour="ok"):
                     return
                 if flavour == "slow":
                     await asyncio.sleep(1.5)
-                writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                await writer.drain()
-                if name == "example.com":
+                if name == HOST:
+                    await loop.verify_http_probe(reader, writer, head, state.get("app"))
                     state["probes"] += 1
                     return
+                writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                await writer.drain()
             else:
                 greeting = await reader.readexactly(3)
                 if flavour == "auth" and greeting != b"\x05\x01\x02":
@@ -356,14 +357,11 @@ class Bench:
         self.app = None
 
     def check_resume(self):
-        ids = json.loads((self.config / "resume.json").read_bytes())
+        ids = loop.read_live_json(self.config / "resume.json")
         require(sorted(ids) == sorted(self.specs), f"Lost restart intent: {ids!r}")
 
     def stamp(self, name):
-        try:
-            profiles = json.loads((self.config / "profiles.json").read_bytes())
-        except (ValueError, OSError):
-            return 0
+        profiles = loop.read_live_json(self.config / "profiles.json")
         return next((p.get("lastConnectedAt") or 0) for p in profiles if p["id"] == name)
 
     async def ready(self, name, previous=0, timeout=40):
@@ -407,22 +405,29 @@ class Bench:
                 self.proxy_ports[name] = server.sockets[0].getsockname()[1]
             async with await loop.ssh_service(host_key, public, self.remote.forward, self.remote.connected,
                                               process_factory=self.remote.dispatch) as ssh:
-                profiles = [
-                    dict(id=name, name=name, authMethod="key", tunnelMode="autoRelease",
-                         sshHost=HOST, sshPort=ssh.get_port(), sshUser=loop.USER, privateKeyPath="client",
-                         localProxyHost=HOST, localProxyPort=self.proxy_ports[name], localProxyProtocol=protocol,
-                         remoteBindHost=HOST, remoteProxyPort=self.ports[name], connectTimeoutSeconds=5,
-                         reconnectEnabled=True, reconnectIntervalSeconds=self.interval)
-                    for name, (protocol, _) in self.specs.items()
-                ]
+                profiles = []
+                for name, (protocol, flavour) in self.specs.items():
+                    profile = dict(id=name, name=name, authMethod="key", tunnelMode="autoRelease",
+                                   sshHost=HOST, sshPort=ssh.get_port(), sshUser=loop.USER, privateKeyPath="client",
+                                   localProxyHost=HOST, localProxyPort=self.proxy_ports[name], localProxyProtocol=protocol,
+                                   remoteBindHost=HOST, remoteProxyPort=self.ports[name], connectTimeoutSeconds=5,
+                                   reconnectEnabled=True, reconnectIntervalSeconds=self.interval)
+                    if protocol == "http" and flavour == "auth":
+                        profile = loop.authorize_http(profile)
+                    profiles.append(profile)
                 (self.config / "profiles.json").write_text(json.dumps(profiles), encoding="utf-8")
                 (self.config / "resume.json").write_text(json.dumps(list(self.specs)), encoding="utf-8")
                 (self.config / "known_hosts").write_bytes(b"".join(
                     f"sshnet-{name} ".encode() + host_key.export_public_key() for name in self.specs))
                 with loop.isolated_child([str(self.exe), "--sshnet-startup"], self.folder) as app:
                     self.app = app
+                    for state in self.states.values():
+                        state["app"] = app
                     try:
                         await scenario(self)
+                        for name, (protocol, flavour) in self.specs.items():
+                            if protocol == "http" and flavour != "auth":
+                                require(self.states[name]["probes"] > 0, f"{name} skipped loopback verification")
                         require(not self.remote.unexpected, f"Unexpected SSH request: {self.remote.unexpected}")
                         self.check_resume()
                     finally:
@@ -527,9 +532,11 @@ async def soak(bench):
     require(bench.remote.links[port] == [first["http"]] and first["http"].proc.returncode is None,
             "The tunnel dropped when only the local proxy was down")
     require(bench.stamp("http") == stamp, "The proxy outage changed the tunnel timestamp")
+    before = bench.states["http"]["probes"]
     bench.servers["http"] = await asyncio.start_server(
         local_proxy("http", bench.states["http"]), HOST, bench.proxy_ports["http"])
     await echo_round("http", port, 1 << 20, stats)
+    require(bench.states["http"]["probes"] > before, "Replacement proxy was not verified again")
     require(bench.remote.links[port] == [first["http"]], "Tunnel restarted after proxy restart")
     log("local proxy restarted on the same port: 1 MiB echo verified on the same tunnel, no reconnect needed")
     log("RESULT soak: PASS")

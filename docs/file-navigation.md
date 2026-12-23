@@ -108,9 +108,13 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | `docs/dev-start.md` | Start the app from source without installing; includes dev process troubleshooting. |
 | `docs/package-build.md` | Local Windows installer build tutorial and troubleshooting. |
 | `docs/smoke-test.md` | Finite pre-release smoke test checklist. |
-| `docs/ssh-loopback.md` | Windows loopback checks for reconnection and startup recovery. |
-| `docs/auto-release.md` | Proxy transfers, heartbeat expiry and isolation tests. |
-| `docs/stability-0.1.4.md` | Stability checks and known limits in version 0.1.4. |
+| `docs/ssh-loopback.md` | Local SSH recovery and desktop integration tests. |
+| `docs/auto-release.md` | Auto-release behavior, port ownership, and proxy data checks. |
+| `docs/stability-0.1.4.md` | Heartbeat, retry, and recovery tests for version 0.1.4. |
+| `docs/stability-0.1.5.md` | Upgrade notes, flow control, proxy safety, known limits and verification of version 0.1.5. |
+| `src-tauri/src/proxy_owner.rs` | Windows listener identity checks and the Standard mode loopback relay. |
+| `tests/run_stability.py` | Monitored Windows test runner for the serial review plan in `tests/regression/windows.txt`. |
+| `tests/regression/` | Loopback regression scripts and their [guide](../tests/regression/README.md). |
 | `assets/screenshots/` | Public README screenshots, split by English and Simplified Chinese variants. |
 
 ## Common Change Paths

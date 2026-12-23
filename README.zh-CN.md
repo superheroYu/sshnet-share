@@ -8,7 +8,7 @@
 
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg?logo=windows&logoColor=white)](#平台支持)
-[![Version: v0.1.4](https://img.shields.io/badge/version-v0.1.4-brightgreen.svg)](docs/stability-0.1.4.md)
+[![Version: v0.1.5](https://img.shields.io/badge/version-v0.1.5-blue.svg)](docs/stability-0.1.5.md)
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131.svg?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=white)](https://react.dev)
@@ -16,7 +16,7 @@
 
 [English](README.md) · **简体中文**
 
-<sub><a href="https://github.com/superheroYu/sshnet-share/releases/latest"><b>下载</b></a> · <a href="#界面截图">界面截图</a> · <a href="#功能">功能</a> · <a href="#架构概览">架构</a> · <a href="#开发">开发</a> · <a href="#文档">文档</a></sub>
+<sub><a href="https://github.com/superheroYu/sshnet-share/releases/latest"><b>下载已发布版本</b></a> · <a href="#界面截图">界面截图</a> · <a href="#功能">功能</a> · <a href="#架构概览">架构</a> · <a href="#开发">开发</a> · <a href="#文档">文档</a></sub>
 
 </div>
 
@@ -27,7 +27,7 @@ SSHNet Share 是一个 Windows 桌面客户端，用受管理的 SSH 反向隧�
 <table>
   <tr>
     <td width="170"><b>当前源码版本</b></td>
-    <td><code>v0.1.4</code> &mdash; <a href="docs/stability-0.1.4.md">稳定性修复与复核步骤</a> · <a href="https://github.com/superheroYu/sshnet-share/releases/latest">已发布版本</a></td>
+    <td><code>v0.1.5</code> &mdash; 稳定版 · <a href="docs/stability-0.1.5.md">发布检查</a></td>
   </tr>
   <tr>
     <td><b>仓库地址</b></td>
@@ -62,7 +62,7 @@ SSHNet Share 是一个 Windows 桌面客户端，用受管理的 SSH 反向隧�
 
 ## 平台支持
 
-SSHNet Share `v0.1.4` 桌面客户端**仅支持 Windows**。当前的安装包、更新器流程、凭据存储和 OpenSSH 行为检查都面向 Windows 桌面环境。
+SSHNet Share `v0.1.5` 桌面客户端**仅支持 Windows**。当前的安装包、更新器流程、凭据存储和 OpenSSH 行为检查都面向 Windows 桌面环境。
 
 ## 技术栈
 
@@ -156,7 +156,8 @@ sequenceDiagram
   Note over Remote,Proxy: 反向流量
   Remote->>Server: 连接服务器 loopback 远端端口
   Server->>SSH: 通过 SSH channel 转发流量
-  SSH->>Proxy: 连接本地代理端口
+  SSH->>Backend: 连接本地回环中继
+  Backend->>Proxy: 校验监听归属并连接代理
 
   Note over SSH,UI: 监控与生命周期
   SSH-->>Backend: stdout、stderr 和退出状态
@@ -198,28 +199,30 @@ sequenceDiagram
 | 远端要求 | 允许 OpenSSH 反向端口转发 | 允许非交互 SSH 命令，兼容 POSIX 引号的 shell，可运行 Python 3.8 或更高版本的 `python3` |
 | 谁监听固定端口 | 服务器的 SSH 服务 | 以登录用户身份运行的临时助手，仅监听 `127.0.0.1` |
 | Windows 突然掉线 | 由服务器检测并清理旧连接 | 最后一次有效心跳回复后约 60 秒，助手关闭自己持有的连接并退出 |
-| 本机代理 | 保留已有代理探测逻辑 | 只连接本配置指定的本机端口，启动时验证所选协议 |
+| 本机代理 | 只连接本配置指定的本机端口，启动时验证所选协议 | 只连接本配置指定的本机端口，启动时验证所选协议 |
 
 旧配置默认保留标准模式。**自动释放无需 root 权限，无需修改服务器配置或安装常驻服务**。助手通过 SSH 命令在内存中运行，不创建脚本文件。服务器需要允许此用途且不能向命令标准输出插入额外文本。缺少运行条件时会提示错误，不会自动切回标准模式。
 
-自动释放模式支持 HTTP 代理和 SOCKS5 的 TCP 连接，不提供 UDP 转发。每个配置最多同时承载 64 条连接。满载时最多再等候 8 条连接，每条最多等待 500 毫秒，超时或队列已满会关闭新连接。HTTP 407 或 SOCKS5 拒绝免认证时仍可建立隧道，实际的代理凭据由使用代理的程序提供。回环端口可能被同一服务器上的其他本机用户访问，请只在可信服务器上共享代理。
+自动释放模式支持 HTTP 代理和 SOCKS5 的 TCP 连接，不提供 UDP 转发。每个配置最多同时承载 64 条活跃连接，另有 64 个有界等待位。持续满载时约等待 500 毫秒，检测到连接正在收尾时最多约 2 秒。超时或等待位用尽时关闭新连接。回环端口可能被同一服务器上的其他本机用户访问，请只在可信服务器上共享代理。
+
+两种模式都只使用指定的代理端口。HTTP CONNECT 默认需要通过双向回环验证。遇到 502、503 或验证超时，应用会阻止共享，开启自动重连时保留恢复记录并退避重试。若提示代理未连到本机校验地址，请在代理软件中将 `127.0.0.1` 设为直连。若代理要求认证或禁止回环连接，请先自行核实端口，再为该配置开启「允许未验证的 HTTP 代理」。此例外与配置和目标绑定，选错端口可能将普通网页服务共享给服务器上的其他用户。使用代理的程序仍需自行提供代理凭据。
+
+新连接会检查代理监听进程和监听创建时间。端口更换监听者时，即使之前允许未验证代理，运行中的隧道也会要求新监听者通过验证。若复验失败，应用将暂停这个例外配置的自动恢复，需自行核实后手动启动。托盘中的「启动全部」不算这种确认。标准模式通过本机回环中继完成检查，手工执行独立 SSH 命令没有这层保护。同一监听内部的行为变化无法据此识别。编辑后的设置在隧道重新启动时生效，若需立即撤销共享，请先停止隧道。
 
 请确认服务器管理员允许通过 SSH 执行命令并共享代理。自动释放模式使用普通用户进程监听端口，不使用由 `AllowTcpForwarding` 管理的 SSH 原生转发。服务器的进程列表和审计记录中可能出现带 Base64 脚本的 `python3 -c` 命令。登录脚本应保持标准输出干净。
 
 助手每约 10 秒发起一次心跳，仅接受当前连接上本次心跳的有效回复。若 SSH 通道正常关闭，助手会提前退出。若端口已被其他程序或旧版标准隧道占用，客户端不会抢占或结束远端进程。自动释放仅负责回收自己持有的端口，不保证服务器立即清理底层 SSH 连接。失联期间中断的请求需由使用代理的应用重试。
 
-**自动释放和自动重连可分别使用。** 若还希望网络恢复后重新监听原端口，请开启该配置的「自动重连」。心跳优先发送，并限制在途数据量。已经写入 SSH 的字节仍需按顺序送达，极慢或完全阻塞的链路仍可能触发超时。完整测试步骤见[第三轮稳定性复核说明](docs/stability-0.1.4.md)。
-
-**共享前请核对本机代理。** 标准模式在指定端口探测失败时可能改用其他检测到的代理。HTTP 探测会请求代理连接 `example.com:443`。自动释放模式会接受 2xx 或 407 响应，普通网页服务也可能返回这些状态码。请确认端口对应的程序，并查看启动日志中的实际端口，避免将无关服务共享给服务器上的其他用户。
+**自动释放和自动重连可分别使用。** 若希望网络恢复后重新监听原端口，请开启该配置的「自动重连」。自动释放模式可以在高级选项的「流量控制」中按配置选择稳定优先（每方向 256 KiB）、弱网保护（128 KiB）或高吞吐（1 MiB）。新配置和旧版升级都默认选用稳定优先。高吞吐适用于稳定的高延迟线路，突然降速时，心跳可能被已进入 SSH 的数据阻塞。1 MiB 数据在 8 KiB/s 下需要 128 秒才能排空，超过 60 秒租约。上述上限仅指传输中尚未确认的数据帧。详见[流量控制复核说明](docs/stability-0.1.5.md#flow-control)和[代理监听者复核说明](docs/stability-0.1.5.md#proxy-safety)。
 
 ## 断网或重启后恢复原端口
 
 标准模式下，Windows 突然掉电、切换网络或长时间断网时，服务器可能收不到断开通知。旧 SSH 会话仍在监听原端口，新隧道就会收到 `remote port forwarding failed`。其他程序占用端口或服务器限制转发也可能出现同样的错误。
 
 1. 在对应配置中开启 **自动重连**，使用密钥、可用的 SSH Agent 或已保存的密码。第一次使用新版时，手动启动要恢复的隧道。软件不会保留一次性密码用于重试。
-2. 若希望登录 Windows 后自动恢复，另在设置中开启 **开机自启动**。应用每次启动都会恢复上次运行或等待重连的合格隧道。恢复文件 `resume.json` 只记录配置 ID。手动停止、取消、删除、关闭自动重连或更改连接目标会清除相应的恢复记录。
+2. 若希望登录 Windows 后自动恢复，另在设置中开启 **开机自启动**。应用每次启动都会恢复上次运行或等待重连的合格隧道。`resume.json` 只记录配置 ID，`resume-targets.json` 记录目标摘要。旧记录首次在新版启动时按当时的配置绑定；升级前请核对自动恢复的目标。手动停止、取消、删除、关闭自动重连或更改连接目标会清除相应的恢复记录。
 3. 短暂断网后，原连接仍可用时会继续使用。若 SSH 断开、网络或本地代理尚未就绪，软件会重试。若目标端口无法监听，配置行会显示 **等待远端端口**。前 3 次按配置间隔重试，之后每次翻倍，最长 60 秒。已设置更长间隔的配置保持原值。默认间隔依次为 10、10、10、20、40、60 秒，此后每分钟重试一次，直到成功或取消。
-4. 连接和认证时可以取消，其他配置可独立启动和停止。只有收到指定端口的监听确认后才显示已连接。启动期间连续 180 秒没有 SSH 输出时，会按网络中断处理。认证失败、主机密钥校验失败或服务器明确禁止转发时停止重试。软件不会自动结束远端进程或切换远端端口。
+4. 连接和认证时可以取消，其他配置可独立启动和停止。只有收到指定端口的监听确认后才显示已连接。认证前保留 180 秒无活动超时，自动释放模式检测到远端命令已发出后默认等待 30 秒（可在高级选项中设为 5–180 秒），若仍无有效启动回复，会结束该次尝试。连续三次助手失败时，通知中心会提示检查 Python、权限及日志。明确的认证失败、主机密钥校验失败或标准转发策略拒绝会停止重试。软件不会自动结束无关的远端进程或切换远端端口。
 5. 自动释放模式首次遇到端口占用后的 60 秒内，端口重试保持配置间隔。恢复或重连中助手偶发启动失败时，保留恢复记录并退避重试。首次手动启动发现助手不可用时会显示具体错误。自动释放模式不会依据远端命令的错误输出删除 SSH 密码。若密码已变更，请手动清除旧密码再输入新密码。
 
 Windows OpenSSH 建连时有时只返回 `ssh: connect to host … port 22: Unknown error`。软件会按网络故障处理。恢复上次隧道时，无法归类的 SSH 退出错误也会进入退避重试。开发者可运行[本机回环和桌面程序测试](docs/ssh-loopback.md)，复现端口冲突、断线及重新打开应用后的恢复。
@@ -240,7 +243,7 @@ Match User sshnet_user
 
 ## 安装
 
-首个公开测试版本会通过 GitHub Releases 分发 Windows NSIS 安装包。
+Windows 稳定版安装包可从 [GitHub Releases](https://github.com/superheroYu/sshnet-share/releases/latest) 下载。当前源码构建的是 `0.1.5`，稳定版更新通道指向最近一次正式发布。替换 `0.1.4` 前请先阅读[升级说明](docs/stability-0.1.5.md#upgrade-notes-for-014)。版本对应关系见[发布指南](docs/release.md#versioning)。
 
 > [!WARNING]
 > 早期版本不会进行 Windows 代码签名。Windows 可能显示 **Unknown Publisher** 或 **SmartScreen** 提示。请只安装从项目 Release 页面或维护者确认渠道下载的版本。
@@ -307,9 +310,10 @@ git diff --check
 | [`docs/dev-start.md`](docs/dev-start.md) | 不安装应用，直接从源码启动 |
 | [`docs/package-build.md`](docs/package-build.md) | 本地 Windows 安装包构建教程 |
 | [`docs/smoke-test.md`](docs/smoke-test.md) | 发布前有限 smoke test |
-| [`docs/ssh-loopback.md`](docs/ssh-loopback.md) | 断网和启动恢复测试 |
-| [`docs/auto-release.md`](docs/auto-release.md) | 自动释放与代理转发测试 |
-| [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | 0.1.4 稳定性验证与限制 |
+| [`docs/ssh-loopback.md`](docs/ssh-loopback.md) | 本机 SSH 恢复与桌面集成测试 |
+| [`docs/auto-release.md`](docs/auto-release.md) | 自动释放与代理传输验证 |
+| [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | 0.1.4 稳定性复核 |
+| [`docs/stability-0.1.5.md`](docs/stability-0.1.5.md) | 0.1.5 升级说明、流量控制、代理安全、已知限制与验证（英文） |
 
 ---
 

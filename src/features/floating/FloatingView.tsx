@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, X } from "lucide-react";
 import { useFloatingController } from "../../hooks/useFloatingController";
+import { runningEndpoint } from "../../lib/profile";
 import {
   displayProfileName,
   formatConnectionDuration,
@@ -56,6 +57,7 @@ export function FloatingView() {
           <ul className="floating-list">
             {profiles.map((profile) => {
               const status = tunnelStatuses[profile.id];
+              const endpoint = runningEndpoint(profile, status);
               const statusKey = status?.status ?? "stopped";
               const isRunning = statusKey === "running";
               const lastConnectedAt = status?.lastConnectedAt ?? profile.lastConnectedAt;
@@ -70,9 +72,9 @@ export function FloatingView() {
                   <div className="floating-item-main">
                     <strong>{displayProfileName(profile.name, text)}</strong>
                     <span className="floating-endpoint">
-                      <code>{profile.localProxyPort}</code>
+                      <code>{endpoint.localProxyPort}</code>
                       <span aria-hidden>→</span>
-                      <code>{profile.remoteProxyPort}</code>
+                      <code>{endpoint.remoteProxyPort}</code>
                     </span>
                   </div>
                   <div className="floating-item-status">

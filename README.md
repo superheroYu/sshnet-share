@@ -8,7 +8,7 @@
 
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg?logo=windows&logoColor=white)](#platform-support)
-[![Version: v0.1.4](https://img.shields.io/badge/version-v0.1.4-brightgreen.svg)](docs/ssh-loopback.md)
+[![Version: v0.1.5](https://img.shields.io/badge/version-v0.1.5-blue.svg)](docs/stability-0.1.5.md)
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131.svg?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=white)](https://react.dev)
@@ -16,7 +16,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-<sub><a href="https://github.com/superheroYu/sshnet-share/releases/latest"><b>Download</b></a> · <a href="#screenshots">Screenshots</a> · <a href="#features">Features</a> · <a href="#architecture-overview">Architecture</a> · <a href="#development">Development</a> · <a href="#documentation">Docs</a></sub>
+<sub><a href="https://github.com/superheroYu/sshnet-share/releases/latest"><b>Download published version</b></a> · <a href="#screenshots">Screenshots</a> · <a href="#features">Features</a> · <a href="#architecture-overview">Architecture</a> · <a href="#development">Development</a> · <a href="#documentation">Docs</a></sub>
 
 </div>
 
@@ -27,7 +27,7 @@ SSHNet Share is a Windows desktop client that brings one or more local proxy end
 <table>
   <tr>
     <td width="170"><b>Source version</b></td>
-    <td><code>v0.1.4</code> &mdash; <a href="docs/ssh-loopback.md">Verification steps</a> · <a href="https://github.com/superheroYu/sshnet-share/releases/latest">Published releases</a></td>
+    <td><code>v0.1.5</code> &mdash; Stable release · <a href="docs/stability-0.1.5.md">Release checks</a></td>
   </tr>
   <tr>
     <td><b>Repository</b></td>
@@ -62,7 +62,7 @@ SSHNet Share is a Windows desktop client that brings one or more local proxy end
 
 ## Platform Support
 
-The SSHNet Share `v0.1.4` desktop client is **Windows-only**. The current packaging, updater workflow, credential storage, and OpenSSH behavior checks target Windows desktop environments.
+The SSHNet Share `v0.1.5` desktop client is **Windows-only**. The current packaging, updater workflow, credential storage, and OpenSSH behavior checks target Windows desktop environments.
 
 ## Tech Stack
 
@@ -156,7 +156,8 @@ sequenceDiagram
   Note over Remote,Proxy: Reverse traffic
   Remote->>Server: Connect to remote loopback port
   Server->>SSH: Forward traffic through SSH channel
-  SSH->>Proxy: Connect to local proxy port
+  SSH->>Backend: Connect to the private loopback relay
+  Backend->>Proxy: Check the listener and connect to the configured proxy
 
   Note over SSH,UI: Monitoring and lifecycle
   SSH-->>Backend: stdout, stderr, and exit status
@@ -198,27 +199,29 @@ Select **Tunnel mode** in each profile's General tab. Save, then stop and restar
 | Server requirements | OpenSSH reverse forwarding | Noninteractive commands, a POSIX-compatible shell and `python3` version 3.8 or newer |
 | Fixed listener | Server SSH process | Temporary helper running as the SSH user on `127.0.0.1` |
 | Lost connection | Server detects the dead session | Helper exits about 60 seconds after the last valid heartbeat response or sooner on EOF |
-| Local proxy | Existing proxy discovery | Only the configured proxy port and protocol |
+| Local proxy | Only the configured proxy port and protocol | Only the configured proxy port and protocol |
 
 Auto-release requires no root privileges, server configuration edits or persistent installation. It executes the bundled helper in memory. Use an account authorized to run it, with clean command stdout. Missing prerequisites produce an error. The app never falls back to Standard automatically. The helper handles up to 64 concurrent TCP streams per profile for HTTP or SOCKS5. The server-side proxy environment variables stay the same. Other local users on the server may have access to its loopback port.
 
 The helper sends a fresh challenge roughly every ten seconds and accepts only its matching response. Expiry closes its own sockets. It cannot evict existing listeners, clean up older Standard tunnels or guarantee that the underlying SSH transport has exited. Enable **Auto reconnect** to restore the tunnel after an interruption. Applications using it must retry interrupted requests. See the [mixed-mode proxy tests](docs/ssh-loopback.md#auto-release-and-standard-proxy-traffic).
 
-Confirm the server operator allows proxy sharing through remote commands. The helper opens an ordinary user socket outside OpenSSH's native `AllowTcpForwarding` mechanism. Its `python3 -c` command and Base64 script may appear in process listings or audit logs. Up to eight extra connections can wait up to 500 ms for a free slot. The helper closes connections beyond that limit. Proxy credentials remain the responsibility of the application using the proxy. UDP is unsupported.
+Confirm the server operator allows proxy sharing through remote commands. The helper opens an ordinary user socket outside OpenSSH's native `AllowTcpForwarding` mechanism. Its `python3 -c` command and Base64 script may appear in process listings or audit logs. Up to 64 extra connections can wait for roughly 500 ms, or up to 2 seconds while earlier streams are closing. The helper closes connections beyond that limit. Proxy credentials remain the responsibility of the application using the proxy. UDP is unsupported.
 
-Heartbeats take priority over queued data. A connection-wide window bounds outstanding data in each direction. Bytes already written to SSH remain ordered, so exceptionally slow or stalled links can still time out.
+In Advanced settings, choose a **Flow control** mode for each Auto-release tunnel. **Stability** caps each direction at 256 KiB and is the default for both new and upgraded profiles. **Weak network** limits the queue to 128 KiB. **High throughput** allows 1 MiB for stable, high-latency links. A sudden slowdown can delay a heartbeat behind data already inside SSH. For example, draining 1 MiB at 8 KiB/s takes 128 seconds, longer than the 60-second lease. Use Stability or Weak network on variable connections. The limits apply to unacknowledged data frames, excluding socket and application buffers.
 
-**Check the local proxy before sharing.** Standard mode may select another detected proxy if the configured endpoint fails its probe. The HTTP probe asks the proxy to connect to `example.com:443`. Auto-release accepts 2xx or 407 responses, which an unrelated web service can also return. Verify the process listening on the port and check the startup log for any change of endpoint. Other users on the server may be able to access the shared service.
+Both modes use the selected endpoint. HTTP CONNECT must pass a bidirectional loopback challenge. A temporary 502, 503 or challenge timeout blocks sharing. With auto reconnect enabled the app keeps the recovery record and tries again. If the message says that the proxy did not reach the local check address, add a direct rule for `127.0.0.1` in the proxy software. If a trusted proxy requires authentication or blocks loopback, you can explicitly allow unverified HTTP for that profile and target. This can expose an unrelated local web service to other users on the server. Verify the service independently before granting the exception.
+
+On Windows, new connections check the proxy listener's process ID and creation time. A replacement listener must pass a fresh check, even when an exception was granted to the original one. If the replacement fails verification, automatic recovery for that exception is disabled until you verify the service and start the tunnel manually. **Start all** in the tray does not count as that confirmation. Standard mode uses a private loopback relay for these checks. A standalone SSH command bypasses the app's relay. The app cannot detect a service changing behavior on the same listening socket. Edits apply on the next tunnel start. Stop a running tunnel to revoke an active share immediately. See the [listener checks](docs/stability-0.1.5.md#proxy-safety).
 
 ## Recovering the original port after a network outage or reboot
 
 If Windows loses power or connectivity, the server may keep the previous SSH session and its remote listener alive. Other listeners or server forwarding restrictions can also cause `remote port forwarding failed`.
 
-Enable **Auto reconnect** for the profile and use a key, a reachable SSH agent, or a previously saved password. Start the desired tunnels once in this version. Also enable **Launch at startup** to resume them after Windows sign-in. At each launch, SSHNet Share restores eligible tunnels that were running or retrying. Only profile IDs are kept in `resume.json`. Stopping, cancelling, deleting, disabling auto reconnect, or changing the connection target clears the corresponding entry.
+Enable **Auto reconnect** for the profile and use a key, a reachable SSH agent, or a previously saved password. Start the desired tunnels once in this version. Also enable **Launch at startup** to resume them after Windows sign-in. At each launch, SSHNet Share restores eligible tunnels that were running or retrying. Profile IDs in `resume.json` are paired with target digests in `resume-targets.json`. Legacy IDs bind to the saved targets on first launch, so verify the profiles before upgrading. Stopping, cancelling, deleting, disabling auto reconnect, or changing the connection target clears the corresponding entry.
 
 If the original connection survives a brief outage it remains in use. A disconnect, an unavailable network or local proxy, or a failed bind on the requested remote port triggers retries. The first three retries use the configured interval. The delay then doubles up to 60 seconds, keeping longer configured intervals unchanged. With default settings the delays are 10, 10, 10, 20, 40 and 60 seconds, then once per minute until success or cancellation.
 
-**Waiting for port** means the remote listener could not be established. The client waits for confirmation of the requested port before reporting success. Cancel a connection, authentication or retry from its profile row without blocking other profiles. A gap of 180 seconds without SSH output during startup counts as a network interruption. Authentication failures, host key verification failures and explicit forwarding prohibitions stop retries. The client never kills remote processes or switches remote ports automatically. The [local integration test](docs/ssh-loopback.md) reproduces port conflicts, a disconnect and an unresponsive server.
+**Waiting for port** means the remote listener could not be established. The client waits for confirmation of the requested port before reporting success. Cancel a connection, authentication or retry from its profile row without blocking other profiles. The pre-authentication idle limit is 180 seconds. Once OpenSSH reports dispatching the helper, the helper has 30 seconds to start by default. In Advanced settings you can set this to 5–180 seconds. Three consecutive failures trigger a warning in the notification center. Authentication failures, host key verification failures and explicit forwarding prohibitions stop retries. The client never kills remote processes or switches remote ports automatically. The [local integration test](docs/ssh-loopback.md) reproduces port conflicts, a disconnect and an unresponsive server.
 
 Windows OpenSSH may report `ssh: connect to host … port 22: Unknown error` when the network is unavailable. The client treats this as a connection failure. When restoring a previous tunnel it also retries unclassified SSH exits. The [desktop smoke test](docs/ssh-loopback.md#verify-the-apps-automatic-scheduler-and-restart) exercises the app's scheduler and startup recovery.
 
@@ -240,7 +243,7 @@ Reloading leaves existing sessions untouched. If the error persists, check the l
 
 ## Installation
 
-The first public test build will be distributed through GitHub Releases as a Windows NSIS installer.
+Download the [stable Windows installer](https://github.com/superheroYu/sshnet-share/releases/latest) from GitHub Releases. This source tree builds `0.1.5`. Before replacing `0.1.4`, read the [upgrade notes](docs/stability-0.1.5.md#upgrade-notes-for-014). The stable updater continues to follow the latest published release. See the [versioning and release guide](docs/release.md#versioning).
 
 > [!WARNING]
 > Early builds are not Windows code-signed. Windows may show **Unknown Publisher** or **SmartScreen** prompts. Only install builds downloaded from the project release page or another maintainer-confirmed channel.
@@ -307,9 +310,10 @@ See [`docs/package-build.md`](docs/package-build.md) for the two supported build
 | [`docs/dev-start.md`](docs/dev-start.md) | Run the app from source without installing |
 | [`docs/package-build.md`](docs/package-build.md) | Local Windows installer build tutorial |
 | [`docs/smoke-test.md`](docs/smoke-test.md) | Finite pre-release smoke test |
-| [`docs/ssh-loopback.md`](docs/ssh-loopback.md) | Tunnel recovery on Windows |
-| [`docs/auto-release.md`](docs/auto-release.md) | Auto-release and proxy forwarding tests |
-| [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | Version 0.1.4 checks and limitations |
+| [`docs/ssh-loopback.md`](docs/ssh-loopback.md) | Local SSH recovery and desktop integration tests |
+| [`docs/auto-release.md`](docs/auto-release.md) | Auto-release and proxy traffic verification |
+| [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | Version 0.1.4 stability review |
+| [`docs/stability-0.1.5.md`](docs/stability-0.1.5.md) | Version 0.1.5 upgrade notes, flow control, proxy safety, known limits and verification |
 
 ---
 

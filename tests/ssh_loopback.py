@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -25,6 +26,80 @@ import win32security
 HOST = "127.0.0.1"
 USER = "sshnet_local_fixture"
 TEST = "app::tests::loopback_retry_cycle"
+HTTP_PROBE = re.compile(rb"CONNECT 127\.0\.0\.1:([1-9][0-9]{0,4}) HTTP/1\.1\r\nHost: 127\.0\.0\.1:\1\r\n\r\n")
+
+
+def authorize_http(profile):
+    """Use only for a test that explicitly exercises the per-endpoint exception."""
+    if profile["localProxyProtocol"] != "http" or profile["localProxyHost"] != HOST:
+        raise ValueError("Only a loopback HTTP fixture can request an exception")
+    fields = ("id", "localProxyHost", "localProxyPort", "localProxyProtocol", "sshHost",
+              "sshPort", "sshUser", "remoteBindHost", "remoteProxyPort")
+    return dict(profile, allowUnverifiedProxy=True,
+                unverifiedProxyScope={key: profile[key] for key in fields})
+
+
+def _owns_probe_sockets(app, client, proxy, port, peer=None):
+    """Bind both halves of a probe to the live test app, including after connect."""
+    if app is None or app.poll() is not None or "--sshnet-startup" not in app.args:
+        return False
+    try:
+        proc = psutil.Process(app.pid)
+        connections = proc.net_connections if hasattr(proc, "net_connections") else proc.connections
+        sockets = connections(kind="tcp4")
+    except psutil.Error:
+        return False
+    target = (HOST, port)
+    requested = any(s.status == psutil.CONN_ESTABLISHED and s.laddr == client and s.raddr == proxy
+                    for s in sockets)
+    if peer is None:
+        owned = any(s.status == psutil.CONN_LISTEN and s.laddr == target for s in sockets)
+    else:
+        owned = any(s.status == psutil.CONN_ESTABLISHED and s.laddr == target and s.raddr == peer
+                    for s in sockets)
+    return requested and owned and app.poll() is None
+
+
+async def verify_http_probe(reader, writer, head, app):
+    """Relay just two 16-byte challenges, never a client-specified byte stream."""
+    probe = HTTP_PROBE.fullmatch(head)
+    client, proxy = writer.get_extra_info("peername"), writer.get_extra_info("sockname")
+    if not probe or client[0] != HOST or proxy[0] != HOST or not 1024 <= int(probe[1]) <= 65535:
+        raise ConnectionRefusedError("Unexpected HTTP verification request")
+    port = int(probe[1])
+    async with asyncio.timeout(5):
+        if not await asyncio.to_thread(_owns_probe_sockets, app, client, proxy, port):
+            raise ConnectionRefusedError("Probe endpoints do not belong to the isolated app")
+        writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        await writer.drain()
+        nonce = await reader.readexactly(16)
+        remote, tunnel = await asyncio.open_connection(HOST, port)
+        try:
+            peer = tunnel.get_extra_info("sockname")
+            if not await asyncio.to_thread(_owns_probe_sockets, app, client, proxy, port, peer):
+                raise ConnectionRefusedError("Probe peer changed during connection")
+            tunnel.write(nonce)
+            await tunnel.drain()
+            reply = await remote.readexactly(16)
+            if reply == nonce:
+                raise ConnectionRefusedError("Received only a challenge echo")
+            writer.write(reply)
+            await writer.drain()
+        finally:
+            tunnel.close()
+
+
+def read_live_json(path, timeout=0.4):
+    """Retry only a transient Windows sharing/rename race, never malformed JSON."""
+    end = monotonic() + timeout
+    while True:
+        try:
+            return json.loads(path.read_bytes())
+        except (PermissionError, FileNotFoundError):
+            remaining = end - monotonic()
+            if remaining <= 0:
+                raise
+            sleep(min(remaining, 0.01))
 
 
 def build_tests():
@@ -86,7 +161,7 @@ def isolated_env(folder, **extra_env):
 
 
 @contextmanager
-def isolated_child(command, folder, **extra_env):
+def isolated_child(command, folder, *, pipes=False, **extra_env):
     env = isolated_env(folder, **extra_env)
     # Assign the suspended test process to a job before it can spawn ssh.exe.
     job = win32job.CreateJobObject(None, "sshnet-" + uuid.uuid4().hex)
@@ -97,7 +172,8 @@ def isolated_child(command, folder, **extra_env):
         limits = win32job.QueryInformationJobObject(job, kind)
         limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job, kind, limits)
-        child = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+        io = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) if pipes else dict(stdin=subprocess.DEVNULL)
+        child = subprocess.Popen(command, cwd=folder, env=env, **io,
                                  creationflags=win32con.CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW)
         handle = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE,
                                       False, child.pid)
@@ -116,6 +192,9 @@ def isolated_child(command, folder, **extra_env):
                 elif child.poll() is None:
                     child.kill()
                 child.wait(timeout=5)
+                if pipes:
+                    for pipe in (child.stdin, child.stdout, child.stderr):
+                        pipe.close()
                 deadline = monotonic() + 5
                 kind = win32job.JobObjectBasicAccountingInformation
                 while win32job.QueryInformationJobObject(job, kind)["ActiveProcesses"]:

@@ -454,8 +454,41 @@ fn validate_profile_rejects_unsafe_private_key_paths() {
     profile.private_key_path = "-oProxyCommand=calc.exe".to_string();
     assert!(validate_profile(&profile).is_err());
 
-    profile.private_key_path = "C:\\Users\\user name\\.ssh\\id_ed25519".to_string();
-    assert!(validate_profile(&profile).is_err());
+    for path in [
+        " C:\\Users\\user\\.ssh\\id_ed25519",
+        "C:\\Users\\user\\.ssh\\id_ed25519 ",
+        "C:\\Users\\user\tname\\.ssh\\id_ed25519",
+        "C:\\Users\\user\r\nname\\.ssh\\id_ed25519",
+        "C:\\Users\\user\0name\\.ssh\\id_ed25519",
+        "C:\\Users\\user\u{a0}name\\.ssh\\id_ed25519",
+    ] {
+        profile.private_key_path = path.to_string();
+        assert!(validate_profile(&profile).is_err(), "{path:?}");
+    }
+}
+
+#[test]
+fn a_saved_private_key_path_with_quotes_stays_valid() {
+    // Earlier versions accepted it, so rejecting it would block every save and
+    // automatic restore after an upgrade.
+    let mut profile = default_profile();
+    profile.private_key_path = r#""C:\Users\user\.ssh\id_ed25519""#.to_string();
+    assert!(validate_profile(&profile).is_ok());
+}
+
+#[test]
+fn private_key_path_with_spaces_stays_one_argument() {
+    let path = r"C:\Users\John  Doe\.ssh\id_ed25519";
+    let mut profile = default_profile();
+    profile.private_key_path = path.to_string();
+    assert!(validate_profile(&profile).is_ok());
+    for mode in [TunnelMode::Standard, TunnelMode::AutoRelease] {
+        profile.tunnel_mode = mode;
+        let args = build_ssh_args(&profile, Path::new("known_hosts"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "-i" && pair[1] == path));
+    }
 }
 
 #[cfg(windows)]
@@ -463,6 +496,9 @@ fn validate_profile_rejects_unsafe_private_key_paths() {
 fn validate_profile_rejects_network_and_device_private_key_paths() {
     let mut profile = default_profile();
     profile.private_key_path = r"\\server\share\id_ed25519".to_string();
+    assert!(validate_profile(&profile).is_err());
+
+    profile.private_key_path = r"\\server\share dir\id_ed25519".to_string();
     assert!(validate_profile(&profile).is_err());
 
     profile.private_key_path = r"\\?\UNC\server\share\id_ed25519".to_string();
@@ -540,6 +576,31 @@ fn validate_profiles_allows_distinct_remote_port_dimensions() {
 }
 
 #[test]
+fn text_in_another_encoding_does_not_hide_the_trusted_keys() {
+    let path = env::temp_dir().join(format!("sshnet-known-hosts-{}", std::process::id()));
+    fs::write(&path, b"# caf\xe9\nsshnet-a ssh-ed25519 AQID\n").unwrap();
+    let keys = read_known_host_keys(&path, "sshnet-a").unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(read_known_host_keys(&path, "sshnet-a").is_err());
+}
+
+#[test]
+fn trusting_a_host_keeps_every_other_line_byte_for_byte() {
+    let key = ["sshnet-a ssh-ed25519 BQYH".to_string()];
+    for raw in [
+        b"# caf\xe9\r\nsshnet-a ssh-ed25519 AQID\r\n\r\nsshnet-b ssh-rsa AQID\r\n".as_slice(),
+        b"# caf\xe9\nsshnet-a ssh-ed25519 AQID\n\nsshnet-b ssh-rsa AQID".as_slice(),
+    ] {
+        assert_eq!(
+            replace_known_host_keys(raw, "sshnet-a", &key),
+            b"# caf\xe9\n\nsshnet-b ssh-rsa AQID\nsshnet-a ssh-ed25519 BQYH\n"
+        );
+    }
+    assert!(replace_known_host_keys(b"", "sshnet-a", &[]).is_empty());
+}
+
+#[test]
 fn build_ssh_args_uses_strict_app_known_hosts() {
     let profile = default_profile();
     let args = build_ssh_args(&profile, Path::new("known_hosts"));
@@ -565,6 +626,101 @@ fn build_ssh_args_uses_strict_app_known_hosts() {
         .any(|pair| pair[0] == "-l" && pair[1] == "appuser"));
     assert_eq!(args.last().map(String::as_str), Some("example.com"));
     assert!(!args.iter().any(|arg| arg == "appuser@example.com"));
+}
+
+#[test]
+fn known_hosts_option_is_one_path_for_old_and_new_openssh() {
+    for (path, expected) in [
+        ("known_hosts", "known_hosts"),
+        (r"C:\Users\Alice\known_hosts", r"C:\Users\Alice\known_hosts"),
+        (r"C:\Users\张三\known_hosts", r"C:\Users\张三\known_hosts"),
+        (
+            r"C:\Users\John  Doe\known_hosts",
+            r#""C:\Users\John  Doe\known_hosts""#,
+        ),
+        (
+            r"C:\Users\O'Brien\known_hosts",
+            r#""C:\Users\O'Brien\known_hosts""#,
+        ),
+        // Newer versions would drop one of these backslashes, 8.1 would not.
+        (r"C:\Users\'x\known_hosts", r#""C:\Users/'x\known_hosts""#),
+        (r"\\server\share\known_hosts", r"//server\share\known_hosts"),
+        // 8.1 also splits at '=', and newer versions start a comment at " #".
+        (r"C:\a=b #c\known_hosts", r#""C:\a=b #c\known_hosts""#),
+        (r"C:\50%h\known_hosts", r#""C:\50%%h\known_hosts""#),
+    ] {
+        assert_eq!(
+            user_known_hosts_option(Path::new(path)),
+            format!("UserKnownHostsFile={expected}")
+        );
+    }
+}
+
+#[test]
+fn ssh_commands_quote_known_hosts_path_with_spaces() {
+    let hosts = Path::new(r"C:\Users\John Doe\known_hosts");
+    let mut profile = default_profile();
+    let mut commands = vec![ssh_fallback_scan_args(&profile, hosts)];
+    for mode in [TunnelMode::Standard, TunnelMode::AutoRelease] {
+        profile.tunnel_mode = mode;
+        commands.push(build_ssh_args(&profile, hosts));
+    }
+    for args in commands {
+        let options = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-o" && pair[1].starts_with("UserKnownHostsFile"))
+            .map(|pair| pair[1].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            options,
+            [r#"UserKnownHostsFile="C:\Users\John Doe\known_hosts""#]
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn installed_openssh_reads_both_paths_with_spaces() {
+    // `ssh -G` only prints the parsed options. It makes no connection.
+    // It joins list values with one space, so only a double space shows a split path.
+    let root = env::temp_dir().join(format!("sshnet path  test {}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let key = root.join("id test");
+    let hosts = root.join("known_hosts");
+    fs::write(&key, "").unwrap();
+    let mut profile = default_profile();
+    profile.private_key_path = key.to_string_lossy().into_owned();
+    let mut commands = vec![ssh_fallback_scan_args(&profile, &hosts)];
+    for mode in [TunnelMode::Standard, TunnelMode::AutoRelease] {
+        profile.tunnel_mode = mode;
+        commands.push(build_ssh_args(&profile, &hosts));
+    }
+    let ssh = Path::new(&env::var_os("SystemRoot").unwrap()).join(r"System32\OpenSSH\ssh.exe");
+    for (index, args) in commands.into_iter().enumerate() {
+        let output = Command::new(&ssh)
+            .args(["-F", "NUL", "-G"])
+            .args(args)
+            .output()
+            .unwrap();
+        let parsed = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{output:?}");
+        let expected = |name, path: &Path| format!("{name} {}", path.display());
+        assert!(
+            parsed
+                .lines()
+                .any(|line| line == expected("userknownhostsfile", &hosts)),
+            "{parsed}"
+        );
+        if index > 0 {
+            assert!(
+                parsed
+                    .lines()
+                    .any(|line| line == expected("identityfile", &key)),
+                "{parsed}"
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -597,7 +753,7 @@ fn password_auth_uses_askpass_safe_ssh_options() {
 fn ssh_startup_signal_detects_auth_and_forward_success() {
     assert_eq!(
         ssh_startup_signal(
-            "Authenticated to 10.201.90.109 ([10.201.90.109]:22) using \"password\"."
+            "Authenticated to 192.0.2.10 ([192.0.2.10]:22) using \"password\"."
         ),
         Some(SshStartupSignal::Authenticated)
     );
@@ -1006,10 +1162,16 @@ fn pending_port_retry_is_visible_and_cancellable() {
 
 #[test]
 fn ssh_verbose_success_lines_are_not_logged_as_errors() {
+    for line in [
+        "Transferred: sent 22032, received 2400 bytes, in 0.1 seconds",
+        "Bytes per second: sent 220320, received 24000",
+    ] {
+        assert_eq!(ssh_output_log_level("ERROR", line), "INFO");
+    }
     assert_eq!(
         ssh_output_log_level(
             "ERROR",
-            "Authenticated to 10.201.90.109 ([10.201.90.109]:22) using \"password\"."
+            "Authenticated to 192.0.2.10 ([192.0.2.10]:22) using \"password\"."
         ),
         "INFO"
     );

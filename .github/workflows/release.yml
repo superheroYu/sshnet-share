@@ -3,7 +3,8 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
 
 permissions:
   contents: write
@@ -20,6 +21,30 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify release version
+        shell: pwsh
+        run: |
+          # Do not rely on the tag filter above. Only stable and candidate versions may be released.
+          $tag = $env:GITHUB_REF_NAME
+          $number = "(0|[1-9][0-9]*)"
+          if ($tag -cnotmatch "\Av$number\.$number\.$number(-rc\.$number)?\z") {
+            throw "Tag '$tag' is neither vX.Y.Z nor vX.Y.Z-rc.N."
+          }
+          $json = '(?m)^  "version": "([^"]+)"'
+          $sources = @(
+            @("package.json", $json),
+            @("package-lock.json", $json),
+            @("package-lock.json", '(?m)^    "": \{[^{}]*?^      "version": "([^"]+)"'),
+            @("src-tauri/Cargo.toml", '(?ms)^\[package\](?:(?!^\[).)*?^version = "([^"]+)"'),
+            @("src-tauri/Cargo.lock", '(?m)^name = "sshnet-share"\r?\nversion = "([^"]+)"'),
+            @("src-tauri/tauri.conf.json", $json)
+          )
+          $wrong = foreach ($source in $sources) {
+            $found = [regex]::Match((Get-Content $source[0] -Raw), $source[1]).Groups[1].Value
+            if ($found -cne $tag.Substring(1)) { "$($source[0]) has '$found'" }
+          }
+          if ($wrong) { throw "Tag '$tag' does not match every version: $($wrong -join ', ')." }
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -93,7 +118,16 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "SSHNet Share ${{ github.ref_name }}"
           releaseBody: |
-            SSHNet Share early release.
+            What's new: https://github.com/superheroYu/sshnet-share/blob/${{ github.ref_name }}/CHANGELOG.md
+
+            Before upgrading from 0.1.4:
+
+            - Installing ends all shares. Only profiles with Auto reconnect return by themselves.
+            - The configured proxy is the only one used. Run Auto-detect proxy in the profile editor and save the result first.
+            - An HTTP proxy must reach the app on 127.0.0.1. A proxy that requires a sign-in is blocked by default.
+            - After a change of the host, port or user, enter the SSH password again. If you changed one of them in 0.1.4 and have not connected since, clear the saved password first.
+
+            Complete upgrade and rollback notes: https://github.com/superheroYu/sshnet-share/blob/${{ github.ref_name }}/docs/stability-0.1.5.md#upgrade-notes-for-014
 
             Windows builds are not code-signed yet. Windows may show "Unknown Publisher" or SmartScreen prompts.
 

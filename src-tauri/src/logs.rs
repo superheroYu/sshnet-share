@@ -512,7 +512,8 @@ pub(super) fn push_tunnel_log_with_source(
     profile_id: Option<&str>,
     message: &str,
 ) {
-    let Some(entry) = push_tunnel_log_with_source_to_store(logs, level, source, profile_id, message)
+    let Some(entry) =
+        push_tunnel_log_with_source_to_store(logs, level, source, profile_id, message)
     else {
         return;
     };
@@ -574,7 +575,7 @@ pub(super) fn spawn_output_reader<R>(
                 if let Some(sender) = startup_sender.as_ref() {
                     let _ = sender.send(trimmed.to_string());
                 }
-                if is_ssh_verbose_noise(trimmed) {
+                if skip_ssh_log(trimmed) {
                     continue;
                 }
                 let source = if level == "ERROR" {
@@ -607,6 +608,29 @@ pub(super) fn ssh_output_log_level(default_level: &'static str, line: &str) -> &
     }
 }
 
+fn skip_ssh_log(line: &str) -> bool {
+    is_ssh_verbose_noise(line)
+        || is_ssh_stderr_info_line(line)
+        || line.starts_with("Authenticated to ")
+}
+
+#[cfg(test)]
+#[test]
+fn verbose_startup_metadata_is_kept_out_of_persistent_logs() {
+    for line in [
+        "Authenticated to example.invalid ([127.0.0.1]:22) using publickey.",
+        "OpenSSH_for_Windows_9.5p2, LibreSSL",
+        "debug1: Sending command: python3 ...",
+        "Transferred: sent 100, received 200 bytes",
+    ] {
+        assert!(skip_ssh_log(line));
+    }
+    assert!(!skip_ssh_log("Permission denied (publickey)."));
+    assert!(!skip_ssh_log(
+        "ssh: connect to host 127.0.0.1 port 22: Unknown error"
+    ));
+}
+
 pub(super) fn is_ssh_verbose_noise(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.starts_with("debug1:") || lower.starts_with("debug2:") || lower.starts_with("debug3:")
@@ -614,7 +638,10 @@ pub(super) fn is_ssh_verbose_noise(line: &str) -> bool {
 
 pub(super) fn is_ssh_stderr_info_line(line: &str) -> bool {
     let trimmed = line.trim();
-    trimmed.starts_with("OpenSSH_") || trimmed.starts_with("OpenSSH-for")
+    trimmed.starts_with("OpenSSH_")
+        || trimmed.starts_with("OpenSSH-for")
+        || trimmed.starts_with("Transferred: sent ")
+        || trimmed.starts_with("Bytes per second: sent ")
 }
 
 pub(super) fn log_storage_size(log_dir: &Path) -> Result<(u64, usize), String> {

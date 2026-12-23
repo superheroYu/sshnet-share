@@ -58,7 +58,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--auto-release", action="store_true", help="Test automatic port release with proxy traffic")
     parser.add_argument("--build-only", action="store_true",
-                        help="Keep an isolated executable and identifier for the Fable scenarios")
+                        help="Keep an isolated executable and identifier for the regression scenarios")
     args = parser.parse_args()
     script = "ssh_auto_release.py" if args.auto_release else "ssh_app_smoke.py"
     identifier = "com.sshnet.loopback." + uuid.uuid4().hex

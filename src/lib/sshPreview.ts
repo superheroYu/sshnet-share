@@ -35,9 +35,11 @@ export function buildSshPreview(profile: Profile, status?: TunnelStatus) {
   if (!canCopySshCommand(profile, status)) {
     return null;
   }
+  // A pasted path may include quotes, which are never part of a Windows file name.
+  const privateKeyPath = profile.privateKeyPath.replace(/"/g, "").trim();
   const privateKeyArg =
-    profile.authMethod === "key" && profile.privateKeyPath.trim()
-      ? [`  -i ${profile.privateKeyPath.trim()}`]
+    profile.authMethod === "key" && privateKeyPath
+      ? [`  -i ${/^[\w.:\\/~-]+$/.test(privateKeyPath) ? privateKeyPath : `"${privateKeyPath}"`}`]
       : [];
 
   return [

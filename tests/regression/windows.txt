@@ -1,0 +1,94 @@
+# Name, timeout in seconds, fixed command. @fixture denotes an isolated build.
+rust 1000 cargo test --manifest-path src-tauri/Cargo.toml --locked
+clippy 720 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+frontend 700 npm run build
+e2e 700 npm run test:e2e -- --workers=3 --reporter=dot
+disconnect 600 python -X utf8 -I -B tests/ssh_loopback.py
+blackhole 600 python -X utf8 -I -B tests/ssh_loopback.py --blackhole
+helper 600 python -X utf8 -I -B tests/ssh_lease_helper.py --timeout
+abort 600 python -X utf8 -I -B tests/regression/abort_probe.py
+smoke 900 python -X utf8 -I -B tests/run_ssh_app_smoke.py --build-only
+slow-recheck 600 python -X utf8 -I -B tests/regression/flow_app.py pause @fixture
+slow-orig 600 python -X utf8 -I -B tests/regression/flow_app.py pause --buffered-sip @fixture
+blocked 600 python -X utf8 -I -B tests/regression/flow_app.py block --dir up --mode close --streams 64 @fixture
+weak-grid 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --flow weakNetwork --rate 4096 --kind both --dirs both @fixture
+grid-8192-download 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --rate 8192 --kind download --dirs up @fixture
+proxy 600 python -X utf8 -I -B tests/regression/proxy_modes.py @fixture
+pstart 600 python -X utf8 -I -B tests/regression/proxyx.py start --mode autoRelease --watch 30 @fixture
+pstandard 600 python -X utf8 -I -B tests/regression/proxyx.py start --mode standard --watch 30 @fixture
+mix 600 python -X utf8 -I -B tests/regression/flow_app.py mix --rtt 200 @fixture
+park-fast 600 python -X utf8 -I -B tests/regression/flow_app.py park --flow throughput --kind both --rtt 200 --streams 5 @fixture
+park-stable 600 python -X utf8 -I -B tests/regression/flow_app.py park --flow stable --kind both --rtt 200 --streams 16 @fixture
+fast5 600 python -X utf8 -I -B tests/regression/flow_app.py hog --flow throughput --rtt 200 --streams 5 --rate 4096 --kind download @fixture
+fast16 600 python -X utf8 -I -B tests/regression/flow_app.py hog --flow throughput --rtt 200 --streams 16 --rate 4096 --kind download @fixture
+up5 600 python -X utf8 -I -B tests/regression/flow_app.py hog --flow throughput --rtt 200 --streams 5 --rate 4096 --kind upload @fixture
+up16 600 python -X utf8 -I -B tests/regression/flow_app.py hog --flow throughput --rtt 200 --streams 16 --rate 4096 --kind upload @fixture
+stable5 600 python -X utf8 -I -B tests/regression/flow_app.py hog --flow stable --rtt 200 --streams 5 --rate 4096 --kind download @fixture
+block-kill 600 python -X utf8 -I -B tests/regression/flow_app.py block --dir up --mode kill --streams 64 @fixture
+block-rst 600 python -X utf8 -I -B tests/regression/flow_app.py block --dir down --mode rst --streams 64 @fixture
+memory 600 python -X utf8 -I -B tests/regression/flow_app.py mem --dir both --streams 64 --hold 8 @fixture
+pedit 600 python -X utf8 -I -B tests/regression/proxyx.py edit --mode autoRelease @fixture
+pedit-std 600 python -X utf8 -I -B tests/regression/proxyx.py edit --mode standard @fixture
+pdrop 600 python -X utf8 -I -B tests/regression/proxyx.py drop --mode autoRelease @fixture
+pdrop-std 600 python -X utf8 -I -B tests/regression/proxyx.py drop --mode standard @fixture
+prevoke 600 python -X utf8 -I -B tests/regression/proxyx.py revoke --mode autoRelease @fixture
+prevoke-std 600 python -X utf8 -I -B tests/regression/proxyx.py revoke --mode standard @fixture
+grid-8192-upload 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --rate 8192 --kind upload --dirs down @fixture
+grid-8192-both 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --rate 8192 --kind both --dirs both --limit 270 @fixture
+grid-16384-download 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --rate 16384 --kind download --dirs up @fixture
+grid-16384-upload 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --rate 16384 --kind upload --dirs down @fixture
+grid-16384-both 600 python -X utf8 -I -B tests/regression/flow_app.py grid --rtts 50 100 200 --rate 16384 --kind both --dirs both @fixture
+weak-dl 600 python -X utf8 -I -B tests/regression/flow_app.py dyn --flow weakNetwork --rtt 200 --rate 4096 --dirs up --kind download @fixture
+r5-lat300 600 python -X utf8 -I -B tests/regression/flow_app.py dyn --flow throughput --case lat --rtt 20 --fault-delay 150 --hold 35 @fixture
+r5-lat620 600 python -X utf8 -I -B tests/regression/flow_app.py dyn --flow throughput --case lat --rtt 20 --fault-delay 310 --hold 45 @fixture
+r5-duplex 600 python -X utf8 -I -B tests/regression/flow_app.py dyn --flow throughput --rtt 100 --dirs both --rate 1048576 --hold 80 --pre 45 @fixture
+r5-idle 600 python -X utf8 -I -B tests/regression/flow_app.py idle --flow throughput --rtt 200 @fixture
+r5-slow 600 python -X utf8 -I -B tests/regression/flow_app.py slowstart --start-delay 35 --helper-timeout 45 --limit 270 @fixture
+r5-resume 600 python -X utf8 -I -B tests/regression/flow_app.py resume @fixture
+r5-verylong 600 python -X utf8 -I -B tests/regression/flow_app.py matrix --flow throughput --rtts 2900 3200 --ns 1 --kinds download upload @fixture
+app-smoke 600 python -X utf8 -I -B tests/ssh_app_smoke.py @fixture
+auto-release 600 python -X utf8 -I -B tests/ssh_auto_release.py @fixture
+matrix 600 python -X utf8 -I -B tests/regression/network_app.py matrix @fixture
+step800 600 python -X utf8 -I -B tests/regression/network_app.py matrix --step --rtt 800 @fixture
+step1200 600 python -X utf8 -I -B tests/regression/network_app.py matrix --step --rtt 1200 @fixture
+outage 600 python -X utf8 -I -B tests/regression/network_app.py outage @fixture
+stuck 600 python -X utf8 -I -B tests/regression/network_app.py stuck @fixture
+stuck-rst 600 python -X utf8 -I -B tests/regression/network_app.py stuck --mode rst @fixture
+dyn20 900 python -X utf8 -I -B tests/regression/network_app.py dyn @fixture
+direct 600 python -X utf8 -I -B tests/regression/verify_helper.py listener
+sustained 600 python -X utf8 -I -B tests/regression/verify_helper.py starve
+exit 600 python -X utf8 -I -B tests/regression/verify_exit.py
+shell 600 python -X utf8 -I -B tests/regression/verify_shell.py --git-bash
+app-probe 600 python -X utf8 -I -B tests/regression/verify_app.py probe @fixture
+app-hiccup 600 python -X utf8 -I -B tests/regression/verify_app.py hiccup @fixture
+app-latency 600 python -X utf8 -I -B tests/regression/verify_app.py latency @fixture
+app-soak 600 python -X utf8 -I -B tests/regression/verify_app.py soak @fixture
+app-up 600 python -X utf8 -I -B tests/regression/verify_app.py up @fixture
+app-freeze 600 python -X utf8 -I -B tests/regression/verify_app.py freeze @fixture
+app-appkill 600 python -X utf8 -I -B tests/regression/verify_app.py appkill @fixture
+queue 600 python -X utf8 -I -B tests/regression/extra_helper.py queue
+gfuzz 600 python -X utf8 -I -B tests/regression/extra_helper.py gfuzz
+hb32 600 python -X utf8 -I -B tests/regression/extra_helper.py hbdelay --streams 8 --rate 32768 --duration 125
+hb4 600 python -X utf8 -I -B tests/regression/extra_helper.py hbdelay --streams 8 --rate 4096 --duration 125
+async-exit 600 python -X utf8 -I -B tests/regression/exit_probe.py --mode asyncssh --repeat 2 --hold 4
+exit2 600 python -X utf8 -I -B tests/regression/exit_probe2.py --repeat 4 --hold 4
+r3-speed 600 python -X utf8 -I -B tests/regression/extra_app.py speed --delays 100 0 25 50 @fixture
+r3-biu 600 python -X utf8 -I -B tests/regression/extra_app.py starve --dir both --streams 8 --rate 32768 --watch 120 @fixture
+r3-up 600 python -X utf8 -I -B tests/regression/extra_app.py starve --dir up --streams 8 --rate 32768 --watch 120 --limit 420 @fixture
+r3-down 600 python -X utf8 -I -B tests/regression/extra_app.py starve --dir down --streams 8 --rate 32768 --watch 120 @fixture
+r3-swap 600 python -X utf8 -I -B tests/regression/extra_app.py replace --delay 0 @fixture
+r3-swap50 600 python -X utf8 -I -B tests/regression/extra_app.py replace --delay 50 @fixture
+r3-slots 600 python -X utf8 -I -B tests/regression/extra_app.py slots @fixture
+r3-probes 600 python -X utf8 -I -B tests/regression/extra_app.py probes @fixture
+r3-silent 600 python -X utf8 -I -B tests/regression/extra_app.py silent @fixture
+r3-login 600 python -X utf8 -I -B tests/regression/extra_app.py hiccup --cases loginlike255 hostkeylike255 @fixture
+r3-retarget 600 python -X utf8 -I -B tests/regression/extra_app.py stopper --mode retarget --watch 45 @fixture
+r3-disable 600 python -X utf8 -I -B tests/regression/extra_app.py stopper --mode disable --watch 45 @fixture
+r3-delete 600 python -X utf8 -I -B tests/regression/extra_app.py stopper --mode delete --watch 45 @fixture
+r3-auth 600 python -X utf8 -I -B tests/regression/extra_app.py stopper --mode authfail --watch 45 @fixture
+r3-host 600 python -X utf8 -I -B tests/regression/extra_app.py stopper --mode hostkey --watch 45 @fixture
+r3-restore 600 python -X utf8 -I -B tests/regression/extra_app.py restorefail --cases exit127 --failures 2 @fixture
+r3-kill 600 python -X utf8 -I -B tests/regression/extra_app.py killrestart @fixture
+r3-oneway-up 600 python -X utf8 -I -B tests/regression/extra_app.py oneway --dir up @fixture
+r3-oneway-down 600 python -X utf8 -I -B tests/regression/extra_app.py oneway --dir down @fixture
+r3-busy 600 python -X utf8 -I -B tests/regression/extra_app.py busy --watch 150 @fixture

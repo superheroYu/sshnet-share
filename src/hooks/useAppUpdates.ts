@@ -109,6 +109,10 @@ export function useAppUpdates({ text, appendLog }: UseAppUpdatesParams) {
       setUpdateStatusMessage(message);
       appendLog("ERROR", message);
       await recordUpdateEvent("ERROR", textRef.current.settings.updateFailedTitle, message);
+      // The updater hides the windows and removes the tray icon before it starts the
+      // installer. The backend restarts the app if they are gone. A failure of this call
+      // must not replace the error above.
+      await invoke("restart_after_failed_install").catch(() => undefined);
     } finally {
       setIsInstallingUpdate(false);
     }

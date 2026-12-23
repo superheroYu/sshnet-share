@@ -16,7 +16,15 @@ pub(super) fn validate_auth_secret(
 pub(super) fn resolve_auth_secret(
     profile: &Profile,
     auth_secret: Option<&str>,
-) -> Result<Option<Zeroizing<String>>, String> {
+) -> Result<Option<Zeroizing<String>>, (StartFailureKind, String)> {
+    resolve_auth_secret_with(profile, auth_secret, read_saved_ssh_password)
+}
+
+fn resolve_auth_secret_with(
+    profile: &Profile,
+    auth_secret: Option<&str>,
+    read_saved: impl FnOnce(&Profile) -> Result<Option<String>, (StartFailureKind, String)>,
+) -> Result<Option<Zeroizing<String>>, (StartFailureKind, String)> {
     if !matches!(profile.auth_method, AuthMethod::Password) {
         return Ok(None);
     }
@@ -28,15 +36,21 @@ pub(super) fn resolve_auth_secret(
     }
 
     if profile.remember_ssh_password {
-        if let Some(saved) = read_saved_ssh_password(&profile.id)? {
+        if let Some(saved) = read_saved(profile)? {
             if !saved.is_empty() {
                 return Ok(Some(Zeroizing::new(saved)));
             }
         }
-        return Err("未找到已保存的 SSH 密码，请输入密码后再启动。".to_string());
+        return Err((
+            StartFailureKind::Permanent,
+            "未找到已保存的 SSH 密码，请输入密码后再启动。".to_string(),
+        ));
     }
 
-    Err("密码认证需要输入 SSH 密码。".to_string())
+    Err((
+        StartFailureKind::Permanent,
+        "密码认证需要输入 SSH 密码。".to_string(),
+    ))
 }
 
 pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<String> {
@@ -49,6 +63,7 @@ pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<
         // terminal processing, connection sharing or agent forwarding.
         vec![
             "-T",
+            "-v",
             "-S",
             "none",
             "-o",
@@ -82,7 +97,7 @@ pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<
         "-o".to_string(),
         "StrictHostKeyChecking=yes".to_string(),
         "-o".to_string(),
-        format!("UserKnownHostsFile={}", known_hosts_path.display()),
+        user_known_hosts_option(known_hosts_path),
         "-o".to_string(),
         format!("HostKeyAlias={}", host_key_alias(profile)),
         "-o".to_string(),
@@ -125,7 +140,10 @@ pub(super) fn build_ssh_args(profile: &Profile, known_hosts_path: &Path) -> Vec<
     args.push(profile.ssh_user.trim().to_string());
     args.push(profile.ssh_host.trim().to_string());
     if !standard {
-        args.push(lease_command(profile.remote_proxy_port));
+        args.push(lease_command(
+            profile.remote_proxy_port,
+            profile.flow_control,
+        ));
     }
     args
 }
@@ -216,4 +234,69 @@ pub(super) fn askpass_token() -> Result<String, String> {
     let token = general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     bytes.zeroize();
     Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_unreadable_password_store_allows_another_try() {
+        let mut profile = Profile {
+            auth_method: AuthMethod::Password,
+            remember_ssh_password: true,
+            reconnect_enabled: true,
+            ..default_profile()
+        };
+        type Saved = Result<Option<String>, (StartFailureKind, String)>;
+        let failure = |profile: &Profile, saved: Saved| {
+            resolve_auth_secret_with(profile, None, |_| saved).unwrap_err()
+        };
+
+        let unreadable = StartFailureKind::StorageUnreadable;
+        let error = (unreadable, "读取已保存 SSH 密码失败：1312".to_string());
+        let (kind, detail) = failure(&profile, Err(error));
+        assert_eq!(kind, StartFailureKind::StorageUnreadable);
+        assert_eq!(detail, "读取已保存 SSH 密码失败：1312");
+        let retrying = Some(ReconnectAttempt::FIRST_DISCONNECT);
+        assert!(next_reconnect_attempt(&profile, false, retrying, kind).is_some());
+
+        let damaged = (StartFailureKind::Permanent, "damaged".to_string());
+        let (kind, detail) = failure(&profile, Err(damaged));
+        assert_eq!(detail, "damaged");
+        assert!(next_reconnect_attempt(&profile, false, retrying, kind).is_none());
+
+        for saved in [None, Some(String::new())] {
+            let (kind, detail) = failure(&profile, Ok(saved));
+            assert_eq!(kind, StartFailureKind::Permanent);
+            assert_eq!(detail, "未找到已保存的 SSH 密码，请输入密码后再启动。");
+            assert!(next_reconnect_attempt(&profile, false, retrying, kind).is_none());
+        }
+
+        profile.remember_ssh_password = false;
+        let unused = |_: &Profile| -> Saved { panic!("unexpected credential lookup") };
+        let (kind, _) = resolve_auth_secret_with(&profile, Some(""), unused).unwrap_err();
+        assert_eq!(kind, StartFailureKind::Permanent);
+    }
+
+    #[test]
+    fn the_saved_password_is_looked_up_for_the_whole_profile() {
+        let profile = Profile {
+            ssh_host: "other.example".into(),
+            auth_method: AuthMethod::Password,
+            remember_ssh_password: true,
+            ..default_profile()
+        };
+        let secret = resolve_auth_secret_with(&profile, None, |asked| {
+            assert_eq!(asked.ssh_host, "other.example");
+            Ok(Some("saved".into()))
+        });
+        assert_eq!(secret.unwrap().unwrap().as_str(), "saved");
+
+        let unused = |_: &Profile| panic!("unexpected credential lookup");
+        let typed = resolve_auth_secret_with(&profile, Some("typed"), unused);
+        assert_eq!(typed.unwrap().unwrap().as_str(), "typed");
+        let with_key = resolve_auth_secret_with(&default_profile(), None, unused);
+        assert!(with_key.unwrap().is_none());
+    }
 }

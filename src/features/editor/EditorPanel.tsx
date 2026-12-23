@@ -4,6 +4,7 @@ import { Check, Clipboard, KeyRound, Save, X } from "lucide-react";
 import type {
   AuthMethod,
   EditorTab,
+  FlowControl,
   HostKeyScanState,
   KnownHostsStatus,
   LocalProxyCandidate,
@@ -16,28 +17,41 @@ import type {
 } from "../../types/domain";
 import type { LocaleText } from "../../i18n/localeText";
 import {
+  endpointChanged,
+  helperStartupTimeout,
+  runningEndpoint,
+  validHelperStartupTimeout,
+  validLocalProxyPort,
+} from "../../lib/profile";
+import {
+  displayBackendDetail,
+  displayError,
   displayKnownHostsDetail,
   formatHostKeyFingerprint,
   knownHostsStatusLabel,
+  unverifiedProxyDetail,
 } from "../../lib/display";
+import { NoProxyInput } from "./NoProxyInput";
 
 type ProfileNumberField =
   | "localProxyPort"
   | "sshPort"
   | "remoteProxyPort"
   | "connectTimeoutSeconds"
+  | "helperStartupTimeoutSeconds"
   | "reconnectIntervalSeconds";
 
 interface EditorPanelProps {
   text: LocaleText;
   isDirty: boolean;
   isSaving: boolean;
+  saveError: string | null;
   isBusy: boolean;
   isProbingProxy: boolean;
   isDiscoveringProxy: boolean;
   editorTab: EditorTab;
   setEditorTab: Dispatch<SetStateAction<EditorTab>>;
-  setIsEditorOpen: Dispatch<SetStateAction<boolean>>;
+  closeEditor: () => void;
   draftProfile: Profile;
   tunnelStatus?: TunnelStatus;
   draftValidationError: string | null;
@@ -70,12 +84,13 @@ export function EditorPanel({
   text,
   isDirty,
   isSaving,
+  saveError,
   isBusy,
   isProbingProxy,
   isDiscoveringProxy,
   editorTab,
   setEditorTab,
-  setIsEditorOpen,
+  closeEditor,
   draftProfile,
   tunnelStatus,
   draftValidationError,
@@ -107,6 +122,10 @@ export function EditorPanel({
   const copyTimerRef = useRef<number | null>(null);
   const mode = draftProfile.tunnelMode ?? "standard";
   const runningMode = tunnelStatus?.status === "running" ? tunnelStatus.tunnelMode : null;
+  const endpoint = runningEndpoint(draftProfile, tunnelStatus);
+  const runningFlow = runningMode === "autoRelease" ? tunnelStatus?.flowControl : null;
+  const trustLabel = text.editor.allowUnverifiedProxy(draftProfile.localProxyPort);
+  const unverifiedProbe = proxyProbe?.detail === unverifiedProxyDetail;
 
   useEffect(() => {
     return () => {
@@ -155,7 +174,7 @@ export function EditorPanel({
                   <h2>{text.editor.title}</h2>
                   <span>{isDirty ? text.editor.dirty : text.editor.synced}</span>
                 </div>
-                <button type="button" onClick={() => setIsEditorOpen(false)} title={text.editor.close}>
+                <button type="button" onClick={closeEditor} title={text.editor.close}>
                   <X size={18} />
                 </button>
               </div>
@@ -249,14 +268,17 @@ export function EditorPanel({
                       </button>
                     </div>
     
-                    <p className={`inline-status ${proxyProbe?.reachable ? "ready" : ""}`}>
-                      {proxyProbe?.detail ?? (mode === "autoRelease"
-                        ? text.tunnelMode.localProxyHint(
-                            draftProfile.localProxyProtocol.toUpperCase(),
-                            draftProfile.localProxyPort,
-                          )
-                        : text.editor.proxyHint)}
+                    <p className={`inline-status ${unverifiedProbe ? "proxy-trust-notice" : proxyProbe?.protocol ? "ready" : ""}`} role="status">
+                      {proxyProbe
+                        ? displayBackendDetail(proxyProbe.detail, text)
+                        : text.editor.proxyHint(draftProfile.localProxyProtocol.toUpperCase(), draftProfile.localProxyPort)}
                     </p>
+
+                    {draftProfile.allowUnverifiedProxy && !unverifiedProbe && (
+                      <p className="inline-status proxy-trust-notice">
+                        {text.editor.proxyTrustActive(draftProfile.localProxyPort)}
+                      </p>
+                    )}
     
                     {proxyDiscovery?.candidates.length ? (
                       <div className="candidate-list">
@@ -426,6 +448,30 @@ export function EditorPanel({
                       </label>
                     </div>
     
+                    {draftProfile.localProxyProtocol === "http" && (
+                      <div className={`editor-toggle-row proxy-trust ${draftProfile.allowUnverifiedProxy ? "active" : ""}`}>
+                        <div className="editor-toggle-head">
+                          <strong className="editor-toggle-title">{trustLabel}</strong>
+                          <button
+                            className={`switch-button ${draftProfile.allowUnverifiedProxy ? "active" : ""}`}
+                            type="button"
+                            role="switch"
+                            aria-label={trustLabel}
+                            aria-describedby="proxy-trust-help"
+                            aria-checked={draftProfile.allowUnverifiedProxy}
+                            disabled={!validLocalProxyPort(draftProfile.localProxyPort) || isBusy || isSaving}
+                            onClick={() => updateDraft("allowUnverifiedProxy", !draftProfile.allowUnverifiedProxy)}
+                          >
+                            <span />
+                            <em>{draftProfile.allowUnverifiedProxy ? text.settings.enabled : text.settings.disabled}</em>
+                          </button>
+                        </div>
+                        <span id="proxy-trust-help" className="editor-toggle-desc">
+                          {text.editor.allowUnverifiedProxyHint}
+                        </span>
+                      </div>
+                    )}
+
                     {draftProfile.authMethod === "key" ? (
                       <div className="field-group">
                         <label htmlFor="profile-private-key-path">
@@ -496,6 +542,50 @@ export function EditorPanel({
                         onChange={(event) => updateNumberField("connectTimeoutSeconds", event)}
                       />
                     </label>
+
+                    {mode === "autoRelease" && (
+                      <div className="field-group">
+                        <label>
+                          {text.editor.helperStartupTimeout}
+                          <input
+                            min={helperStartupTimeout.min}
+                            max={helperStartupTimeout.max}
+                            type="number"
+                            aria-describedby="helper-startup-timeout-help"
+                            aria-invalid={!validHelperStartupTimeout(draftProfile.helperStartupTimeoutSeconds)}
+                            value={draftProfile.helperStartupTimeoutSeconds}
+                            onChange={(event) => updateNumberField("helperStartupTimeoutSeconds", event)}
+                          />
+                        </label>
+                        <span id="helper-startup-timeout-help" className="editor-toggle-desc">
+                          {text.editor.helperStartupTimeoutHint}
+                        </span>
+                      </div>
+                    )}
+
+                    {mode === "autoRelease" && (
+                      <div className="field-group">
+                        <label>
+                          {text.editor.flowControl}
+                          <select
+                            value={draftProfile.flowControl}
+                            aria-describedby="flow-control-help"
+                            onChange={(event) => updateDraft("flowControl", event.currentTarget.value as FlowControl)}
+                          >
+                            {(["stable", "throughput", "weakNetwork"] as const).map((option) => (
+                              <option key={option} value={option}>{text.editor.flowOptions[option]}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <span
+                          id="flow-control-help"
+                          role="status"
+                          className={draftProfile.flowControl === "throughput" ? "inline-status flow-control-warning" : "editor-toggle-desc"}
+                        >
+                          {text.editor.flowHints[draftProfile.flowControl]}
+                        </span>
+                      </div>
+                    )}
     
                     <div className="editor-toggle-row">
                       <div className="editor-toggle-head">
@@ -546,10 +636,10 @@ export function EditorPanel({
     
                     <label>
                       NO_PROXY
-                      <input
-                        value={draftProfile.noProxy.join(",")}
-                        onChange={(event) => updateNoProxy(event.currentTarget.value)}
-                        placeholder="localhost,127.0.0.1,::1"
+                      <NoProxyInput
+                        key={draftProfile.id}
+                        value={draftProfile.noProxy}
+                        onChange={updateNoProxy}
                       />
                     </label>
     
@@ -567,6 +657,7 @@ export function EditorPanel({
                             {recentCopy === "ssh" ? text.editor.copySshDone : text.editor.copySsh}
                           </button>
                         </div>
+                        <span className="editor-toggle-desc">{text.editor.sshCommandHint}</span>
                         <pre>{sshPreview}</pre>
                       </div>
                     ) : (
@@ -599,11 +690,34 @@ export function EditorPanel({
               </div>
     
               <footer className="editor-actions">
-                {runningMode && runningMode !== mode && (
+                {endpointChanged(draftProfile, endpoint) ? (
+                  <p className="inline-status endpoint-change-notice" role="status">
+                    {text.editor.runningEndpoint(
+                      `${endpoint.localProxyProtocol.toUpperCase()} ${endpoint.localProxyHost}:${endpoint.localProxyPort} → ` +
+                      `${endpoint.sshUser}@${endpoint.sshHost}:${endpoint.sshPort} → ${endpoint.remoteBindHost}:${endpoint.remoteProxyPort}`,
+                    )}
+                    {endpoint.localProxyProtocol === "http" && (
+                      <span>
+                        {text.connectionDetails.unverifiedPermission} · {endpoint.allowUnverifiedProxy ? text.settings.enabled : text.settings.disabled}
+                      </span>
+                    )}
+                  </p>
+                ) : runningMode && runningMode !== mode ? (
                   <p className="inline-status mode-change-notice" role="status">
                     {text.tunnelMode.restart(text.tunnelMode[runningMode])}
                   </p>
-                )}
+                ) : runningFlow && runningFlow !== draftProfile.flowControl ? (
+                  <p className="inline-status mode-change-notice" role="status">
+                    {text.editor.runningFlow(text.editor.flowOptions[runningFlow])}
+                  </p>
+                ) : runningMode && (isDirty || editorTab === "advanced") ? (
+                  <p className="inline-status" role="status">{text.editor.restartForChanges}</p>
+                ) : null}
+                {saveError !== null ? (
+                  <p className="form-error" role="alert">
+                    {text.messages.saveProfilesFailed(displayError(saveError, text))}
+                  </p>
+                ) : null}
                 <button
                   className="save-button"
                   type="button"

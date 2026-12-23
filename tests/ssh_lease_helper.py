@@ -5,6 +5,7 @@ import base64
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
+import runpy
 import socket
 import struct
 import subprocess
@@ -101,20 +102,114 @@ socket.socket.accept = broken
             process.wait(3)
 
 
+def check_adaptation():
+    # Drive the actual helper's FIFO with explicit timestamps. No timers,
+    # sockets, machine-wide rate limits or protocol changes are needed.
+    module = runpy.run_path(str(HELPER))
+    window = module["Window"](64)
+    for before, after in ((8, 16), (16, 32), (32, 64), (64, 64)):
+        require(window.target == before, "Wrong growth round")
+        for _ in range(before):
+            require(window.ready(0), "Window closed early")
+            window.sent(0, 4096)
+        require(not window.ready(0), "Exceeded the current target")
+        for _ in range(before):
+            window.grant(0.5)
+        require(window.target == after, "Busy prompt window failed to grow")
+
+    for _ in range(8):
+        window.sent(1, 16384)
+    window.grant(3.5)
+    require(window.target == 64, "Normal full-duplex serialization shrank the window")
+    for _ in range(6):
+        window.grant(3.65)
+        require(window.target == 32, "Reduced more than once for the same flight")
+    require(window.ready(4.1) and window.target == 32, "Slow in-flight traffic counted as idle")
+    require(len(window.pending) == 1, "Slow drain lost an outstanding grant")
+    window.grant(4.1)
+    require(window.ready(4.1) and window.target == 32, "Idle clock started before the final G")
+    require(window.ready(6.2) and window.target == 8, "Idle restart failed")
+    require(window.base is None, "Idle restart retained the previous path")
+    for baseline in (0.02, 0.2, 0.8, 1.2, 3.2):
+        for limit in (8, 16, 64):
+            window = module["Window"](limit)
+            t = 0
+            for _ in range(4):
+                n = window.target
+                for _ in range(n):
+                    require(window.ready(t), "False idle reset on long RTT")
+                    window.sent(t, 16384)
+                t += baseline
+                for _ in range(n):
+                    window.grant(t)
+            require(window.target == limit, f"Incorrect flight budget for {baseline}s")
+    for _ in range(64):
+        window.sent(t, 16384)
+    for i in range(64):
+        window.grant(t + i + 1)
+        if i >= 2:
+            require(window.target == 2, "Slow serialization did not reduce the window")
+            if len(window.pending) >= 2:
+                require(not window.ready(t+i+1), "Outstanding credits lost during shrink")
+    try:
+        window.grant(4.1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted unsolicited G")
+
+    window = module["Window"]()
+    for _ in range(8):
+        window.sent(0, 4095)
+    for _ in range(8):
+        window.grant(0.1)
+    for _ in range(8):
+        window.sent(0.2, 16384)
+        window.grant(0.3)
+    require(window.target == 8, "Tiny frames or an idle flow grew the window")
+
+    window = module["Window"](64)
+    now = 0
+    for delay in [0.02, 0.02] + [1.2] * 9:
+        n = window.target
+        for _ in range(n):
+            window.sent(now, 16384)
+        now += delay
+        for _ in range(n):
+            window.grant(now)
+    require(window.target == 64, "Window stayed small after a path change")
+
+    out = module["Outbox"]()
+    out.window.reset(2)
+    for sid in range(1, 6):
+        out.data[sid] = (b"b" * 8192 if sid == 1 else b"?", None)
+    for expected in (2, 3, 4, 1, 5):
+        packet, _ = out.take()
+        require(HEADER.unpack_from(packet)[1] == expected, "Unbounded small-frame priority")
+        out.grant()
+    print("PASS adaptive G growth, slow drain, idle restart, bounded short-frame priority")
+
+
+def exhaust_stream(peer, sock):
+    # One byte per turn fixes the frame count independently of TCP segmentation.
+    for _ in range(64):
+        sock.sendall(b"s")
+        require(peer.expect(b"D", 1) == b"s", "Premature stream credit exhaustion")
+    sock.sendall(b"z")
+
+
 def check_streams():
     with helper() as peer:
         with helper(peer.port, busy=True):
             pass
         with peer.connect(1) as slow, peer.connect(2) as fast:
-            slow.sendall(b"s" * (24 * 16384))
-            for _ in range(16):
-                peer.expect(b"D", 1)
+            exhaust_stream(peer, slow)
             # No credit on stream 1. The next frame must come from stream 2.
             fast.sendall(b"!")
             require(peer.expect(b"D", 2) == b"!", "Backpressure crossed streams")
             peer.send(b"W", 2)
             peer.send(b"W", 1)
-            peer.expect(b"D", 1)
+            require(peer.expect(b"D", 1) == b"z", "W did not resume the stalled stream")
             peer.send(b"X", 1)
             peer.send(b"D", 1, b"late")
             peer.expect(b"G", 0)
@@ -146,8 +241,8 @@ def check_global_window():
     with helper() as peer, ExitStack() as clients:
         first, second, fast = [clients.enter_context(peer.connect(i)) for i in range(1, 4)]
         first.sendall(b"a" * (24 * 16384))
-        # Return W but withhold G. No D can pass after the 16th frame.
-        for _ in range(16):
+        # Return W but withhold G. No D can pass after the initial 8 frames.
+        for _ in range(8):
             kind, sid, _ = peer.read()
             require((kind, sid) == (b"D", 1), "Missing data in the initial window")
             peer.send(b"W", 1)
@@ -183,9 +278,7 @@ def reset(sock):
 def check_resets():
     with helper(timeout=25) as peer:
         stalled = peer.connect(1)
-        stalled.sendall(b"x" * (17 * 16384))
-        for _ in range(16):
-            peer.expect(b"D", 1)
+        exhaust_stream(peer, stalled)
         sleep(0.4)  # Leave the stream waiting for W, with no pending TCP read.
         reset(stalled)
         start = monotonic()
@@ -252,18 +345,62 @@ def check_capacity():
     print("PASS 64-stream limit, queued promotion, bounded wait, slot reuse and malformed frame rejection")
 
 
+def check_replacement_batch():
+    # Hold the final proxy FINs and per-stream acknowledgements back until
+    # the entire next batch has already connected and queued a request.
+    with helper(timeout=25) as peer, ExitStack() as clients:
+        old = [clients.enter_context(peer.connect(i)) for i in range(1, 65)]
+        for sid, sock in enumerate(old, 1):
+            sock.sendall(b"a")
+            peer.expect(b"D", sid)
+            sock.shutdown(socket.SHUT_WR)
+            peer.expect(b"F", sid)
+            sock.close()
+        new = {}
+        for sid in range(65, 129):
+            sock = clients.enter_context(socket.create_connection((HOST, peer.port), timeout=4))
+            new[sid] = sock
+            sock.sendall(bytes([sid]))
+        sleep(0.65)  # Beyond the sustained-overload grace, within FIN drain time.
+        for sid in range(1, 65):
+            peer.send(b"F", sid)
+        opened = []
+        received = set()
+        while len(received) < 64:
+            kind, sid, data = peer.read()
+            if kind == b"O":
+                opened.append(sid)
+            elif kind == b"D":
+                require(sid in opened and data == bytes([sid]), "Wrong FIFO assignment")
+                require(sid not in received, "Duplicate replacement payload")
+                received.add(sid)
+                peer.send(b"G", 0)
+                peer.send(b"W", sid)
+            else:
+                raise AssertionError(f"Unexpected frame {kind} on replacement stream {sid}")
+        require(opened == list(new), "Replacement batch was not promoted in order")
+        for sid in range(1, 65):
+            peer.send(b"W", sid)  # Late W must not affect the replacement.
+        for sid, sock in new.items():
+            peer.send(b"D", sid, bytes([sid]))
+            peer.expect(b"G", 0)
+            peer.expect(b"W", sid)
+            require(sock.recv(1) == bytes([sid]), "Replacement response mismatch")
+    print("PASS all 64 replacements promoted while old W acknowledgements were delayed")
+
+
 def check_timeout():
     with helper(timeout=85) as peer, ExitStack() as clients:
         sleep(3)
         peer.send(b"A", 0, peer.challenge)
         renewed = monotonic()
         # Fill stdout, withholding both G and W. Once output resumes, the
-        # challenge must not sit behind the entire 8 x 16-frame stream backlog.
+        # challenge must not sit behind the entire stream backlog.
         sockets = [clients.enter_context(peer.connect(i)) for i in range(1, 9)]
         for sock in sockets:
             sock.sendall(b"x" * (16 * 16384))
         sleep(11)
-        for queued in range(17):
+        for queued in range(9):
             kind, sid, fresh = peer.read()
             if kind == b"P":
                 require(sid == 0 and fresh != peer.challenge, "Invalid or reused challenge")
@@ -298,9 +435,11 @@ if __name__ == "__main__":
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         sys.exit("Run this loopback check as an ordinary user")
     print(sys.platform, sys.version.split()[0], flush=True)
+    check_adaptation()
     check_streams()
     check_global_window()
     check_capacity()
+    check_replacement_batch()
     check_resets()
     if args.timeout:
         check_timeout()

@@ -54,7 +54,6 @@ pub(super) fn scan_host_key_lines(
     app: &AppHandle,
     profile: &Profile,
 ) -> Result<Vec<String>, String> {
-    validate_profile(profile)?;
     let timeout = profile.connect_timeout_seconds.to_string();
     let port = profile.ssh_port.to_string();
     let ssh_host = profile.ssh_host.trim();
@@ -108,7 +107,6 @@ pub(super) fn scan_host_keys_with_ssh_fallback(
     app: &AppHandle,
     profile: &Profile,
 ) -> Result<Vec<String>, String> {
-    validate_profile(profile)?;
     let known_hosts = fallback_known_hosts_path(app)?;
     if let Some(parent) = known_hosts.parent() {
         fs::create_dir_all(parent).map_err(|error| {
@@ -127,43 +125,8 @@ pub(super) fn scan_host_keys_with_ssh_fallback(
         })?;
     }
 
-    let null_file = platform_null_file();
-    let global_known_hosts = format!("GlobalKnownHostsFile={null_file}");
-    let user_known_hosts = format!("UserKnownHostsFile={}", known_hosts.display());
-    let host_key_alias = format!("HostKeyAlias={}", known_host_marker(profile));
-    let connect_timeout = format!("ConnectTimeout={}", profile.connect_timeout_seconds);
-    let ssh_port = profile.ssh_port.to_string();
-    let ssh_user = profile.ssh_user.trim();
-    let ssh_host = profile.ssh_host.trim();
     let output = hidden_command("ssh")
-        .args([
-            "-F",
-            null_file,
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            &global_known_hosts,
-            "-o",
-            &user_known_hosts,
-            "-o",
-            &host_key_alias,
-            "-o",
-            &connect_timeout,
-            "-o",
-            "PreferredAuthentications=none",
-            "-o",
-            "NumberOfPasswordPrompts=0",
-            "-o",
-            "KexAlgorithms=curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256",
-            "-p",
-            &ssh_port,
-            "-l",
-            ssh_user,
-            ssh_host,
-            "exit",
-        ])
+        .args(ssh_fallback_scan_args(profile, &known_hosts))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -190,6 +153,46 @@ pub(super) fn scan_host_keys_with_ssh_fallback(
     }
 
     Ok(host_keys)
+}
+
+pub(super) fn ssh_fallback_scan_args(profile: &Profile, known_hosts: &Path) -> Vec<String> {
+    let null_file = platform_null_file();
+    let global_known_hosts = format!("GlobalKnownHostsFile={null_file}");
+    let user_known_hosts = user_known_hosts_option(known_hosts);
+    let host_key_alias = format!("HostKeyAlias={}", known_host_marker(profile));
+    let connect_timeout = format!("ConnectTimeout={}", profile.connect_timeout_seconds);
+    let ssh_port = profile.ssh_port.to_string();
+    [
+        "-F",
+        null_file,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        &global_known_hosts,
+        "-o",
+        &user_known_hosts,
+        "-o",
+        &host_key_alias,
+        "-o",
+        &connect_timeout,
+        "-o",
+        "PreferredAuthentications=none",
+        "-o",
+        "NumberOfPasswordPrompts=0",
+        "-o",
+        "KexAlgorithms=curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256",
+        "-p",
+        &ssh_port,
+        "-l",
+        profile.ssh_user.trim(),
+        profile.ssh_host.trim(),
+        "exit",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 pub(super) fn fallback_known_hosts_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -267,12 +270,13 @@ pub(super) fn trust_host_keys(
     }
 
     let existing_raw = if path.exists() {
-        fs::read_to_string(&path)
+        fs::read(&path)
             .map_err(|error| format!("读取 known_hosts 失败 {}：{error}", path.display()))?
     } else {
-        String::new()
+        Vec::new()
     };
-    let existing_keys = known_host_keys_for_marker(&existing_raw, &marker);
+    let existing_keys =
+        known_host_keys_for_marker(&String::from_utf8_lossy(&existing_raw), &marker);
     let current_existing_key_set_id = known_host_key_set_id(&existing_keys);
     if current_existing_key_set_id != request.expected_existing_key_set_id {
         return Err("known_hosts changed. Scan the host key again.".to_string());
@@ -286,19 +290,8 @@ pub(super) fn trust_host_keys(
         );
     }
 
-    let mut retained_lines = existing_raw
-        .lines()
-        .filter(|line| !known_host_line_matches_marker(line, &marker))
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-
-    retained_lines.extend(normalized_keys);
-    let raw = if retained_lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", retained_lines.join("\n"))
-    };
-    write_file_replace(&path, &raw)?;
+    let raw = replace_known_host_keys(&existing_raw, &marker, &normalized_keys);
+    write_file_replace(&path, raw)?;
 
     let status = known_hosts_status(&app, &profile)?;
     push_app_event(

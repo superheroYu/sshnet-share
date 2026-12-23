@@ -5,16 +5,46 @@ pub(super) struct ReconnectAttempt {
     pub(super) number: u32,
     pub(super) port_retries: u32,
     pub(super) waiting_for_port: bool,
+    waiting_for_proxy: bool,
+    missed_loopback: bool,
+    store_unreadable: bool,
+    // A stored password or known_hosts could not be read. The detail differs
+    // because the saved profile itself was read.
+    storage_unreadable: bool,
     // Preserve this across other errors. Only a new recovery cycle gets a
     // fresh opportunity to wait for a stale helper's 60-second lease.
     first_busy: Option<Instant>,
+    helper_notice: HelperNotice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelperNotice {
+    Counting(u8),
+    Notify,
+    Sent,
+}
+
+impl HelperNotice {
+    fn next(self, failure: StartFailureKind) -> Self {
+        match self {
+            // A fresh connection starts a new cycle. Alternating failures
+            // during one outage must not repeatedly fill the event center.
+            Self::Notify | Self::Sent => Self::Sent,
+            _ if failure != StartFailureKind::HelperUnavailable => Self::Counting(0),
+            Self::Counting(2) => Self::Notify,
+            Self::Counting(n) => Self::Counting(n + 1),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartFailureKind {
     RemotePort,
     Network,
+    ProxyRetry,
     HelperUnavailable,
+    ProfileUnreadable,
+    StorageUnreadable,
     Permanent,
     Other,
 }
@@ -34,7 +64,10 @@ pub(super) fn next_reconnect_attempt(
     let port_retries = previous.map_or(0, |attempt| attempt.port_retries);
     let waiting_for_port = match failure {
         StartFailureKind::RemotePort => true,
-        StartFailureKind::Network => false,
+        StartFailureKind::Network
+        | StartFailureKind::ProxyRetry
+        | StartFailureKind::ProfileUnreadable
+        | StartFailureKind::StorageUnreadable => false,
         StartFailureKind::Other | StartFailureKind::HelperUnavailable if previous.is_some() => {
             false
         }
@@ -43,11 +76,19 @@ pub(super) fn next_reconnect_attempt(
     let first_busy = previous.and_then(|attempt| attempt.first_busy).or_else(|| {
         (waiting_for_port && profile.tunnel_mode == TunnelMode::AutoRelease).then(Instant::now)
     });
+    let helper_notice = previous
+        .map_or(HelperNotice::Counting(0), |a| a.helper_notice)
+        .next(failure);
     Some(ReconnectAttempt {
         number: previous.map_or(1, |attempt| attempt.number.saturating_add(1)),
         port_retries: port_retries.saturating_add(u32::from(waiting_for_port)),
         waiting_for_port,
+        waiting_for_proxy: failure == StartFailureKind::ProxyRetry,
+        missed_loopback: false,
+        store_unreadable: failure == StartFailureKind::ProfileUnreadable,
+        storage_unreadable: failure == StartFailureKind::StorageUnreadable,
         first_busy,
+        helper_notice,
     })
 }
 
@@ -58,18 +99,36 @@ impl ReconnectAttempt {
         number: 0,
         port_retries: 0,
         waiting_for_port: false,
+        waiting_for_proxy: false,
+        missed_loopback: false,
+        store_unreadable: false,
+        storage_unreadable: false,
         first_busy: None,
+        helper_notice: HelperNotice::Counting(0),
     };
 
     pub(super) const FIRST_DISCONNECT: Self = Self {
         number: 1,
         port_retries: 0,
         waiting_for_port: false,
+        waiting_for_proxy: false,
+        missed_loopback: false,
+        store_unreadable: false,
+        storage_unreadable: false,
         first_busy: None,
+        helper_notice: HelperNotice::Counting(0),
     };
 
+    // The countdown replaces the failure text in the UI. Keep the one proxy
+    // failure that a rule in the user's proxy software can fix.
+    fn with_reason(mut self, reason: &str) -> Self {
+        self.missed_loopback = self.waiting_for_proxy && reason == PROXY_MISSED_LOOPBACK;
+        self
+    }
+
     fn delay(self, interval_seconds: u16) -> Duration {
-        let base = u64::from(interval_seconds);
+        // A hand-edited interval is only rejected when the retry runs.
+        let base = u64::from(interval_seconds.clamp(3, 3600));
         if self.waiting_for_port
             && self
                 .first_busy
@@ -84,7 +143,27 @@ impl ReconnectAttempt {
     }
 
     fn status(self, profile: &Profile, remaining: u64) -> TunnelStatus {
-        let detail = if self.waiting_for_port {
+        let detail = if self.store_unreadable {
+            format!(
+                "暂时无法读取已保存的配置，隧道尚未启动。将在 {remaining} 秒后第 {} 次重试。",
+                self.number
+            )
+        } else if self.storage_unreadable {
+            format!(
+                "暂时无法读取已保存的密码或 known_hosts，隧道尚未启动。将在 {remaining} 秒后第 {} 次重试。",
+                self.number
+            )
+        } else if self.missed_loopback {
+            format!(
+                "代理未连到本机校验地址，已阻止共享。请在代理软件中将 127.0.0.1 设为直连。将在 {remaining} 秒后第 {} 次重试。",
+                self.number
+            )
+        } else if self.waiting_for_proxy {
+            format!(
+                "本地代理验证未通过，已阻止共享。将在 {remaining} 秒后第 {} 次重试。",
+                self.number
+            )
+        } else if self.waiting_for_port {
             format!(
                 "远端端口 {} 暂不可用，将在 {remaining} 秒后第 {} 次重试。",
                 profile.remote_proxy_port, self.port_retries
@@ -103,11 +182,165 @@ impl ReconnectAttempt {
         TunnelStatus {
             status: "reconnecting",
             tunnel_mode: Some(profile.tunnel_mode),
+            flow_control: Some(profile.flow_control),
+            active_endpoint: Some(ActiveEndpoint::from(profile)),
             detail,
             pid: None,
             last_connected_at: profile.last_connected_at,
         }
     }
+}
+
+// A retry that must wait until a replaced proxy has been verified.
+pub(super) struct HeldRecovery {
+    profile: Profile,
+    attempt: ReconnectAttempt,
+    reason: String,
+    generation: u64,
+}
+
+fn hold_recovery(manager: &TunnelManager, held: HeldRecovery) -> Result<(), String> {
+    manager
+        .held_recoveries
+        .lock()
+        .map_err(|_| "重连任务状态锁已损坏".to_string())?
+        .insert(held.profile.id.clone(), held);
+    Ok(())
+}
+
+// Every stop, manual start, deletion and changed target bumps the generation,
+// so a retry held for an earlier one is never returned.
+pub(super) fn take_held_recovery(
+    manager: &TunnelManager,
+    id: &str,
+    generation: u64,
+) -> Result<Option<HeldRecovery>, String> {
+    let current = reconnect_generation(manager, id)?;
+    let mut held = manager
+        .held_recoveries
+        .lock()
+        .map_err(|_| "重连任务状态锁已损坏".to_string())?;
+    if current != generation || held.get(id).is_none_or(|h| h.generation != generation) {
+        return Ok(None);
+    }
+    Ok(held.remove(id))
+}
+
+// Returns the profile if it may be retried now. While its replaced proxy is
+// unverified, the retry is only kept for continue_held_recovery().
+pub(super) fn admit_retry(
+    manager: &TunnelManager,
+    retry: Option<Profile>,
+    attempt: ReconnectAttempt,
+    reason: &str,
+    generation: u64,
+) -> Result<Option<Profile>, String> {
+    let Some(profile) = retry else {
+        return Ok(None);
+    };
+    if !proxy_reconfirmation_required(manager, &profile.id) {
+        return Ok(Some(profile));
+    }
+    hold_recovery(
+        manager,
+        HeldRecovery {
+            profile,
+            attempt,
+            reason: reason.to_string(),
+            generation,
+        },
+    )?;
+    Ok(None)
+}
+
+// Called under the lifecycle lock when the check of a replaced proxy begins.
+pub(super) fn hold_scheduled_retry(
+    manager: &TunnelManager,
+    id: &str,
+) -> Result<Option<TunnelStatus>, String> {
+    let Some(task) = manager
+        .reconnects
+        .lock()
+        .map_err(|_| "重连任务状态锁已损坏".to_string())?
+        .remove(id)
+    else {
+        return Ok(None);
+    };
+    let status = TunnelStatus {
+        status: "failed",
+        tunnel_mode: None,
+        flow_control: None,
+        active_endpoint: None,
+        detail: PROXY_RECONFIRM.to_string(),
+        pid: None,
+        last_connected_at: task.profile.last_connected_at,
+    };
+    hold_recovery(
+        manager,
+        HeldRecovery {
+            profile: task.profile,
+            attempt: task.attempt,
+            reason: "代理重新验证期间已暂停自动重连。".to_string(),
+            generation: task.generation,
+        },
+    )?;
+    manager
+        .failures
+        .lock()
+        .map_err(|_| "隧道状态锁已损坏".to_string())?
+        .insert(id.to_string(), status.clone());
+    Ok(Some(status))
+}
+
+// Called under the lifecycle lock after the replaced proxy has been verified.
+pub(super) fn continue_held_recovery(
+    app: &AppHandle,
+    manager: &TunnelManager,
+    id: &str,
+    generation: u64,
+) -> Result<(), String> {
+    let Some(held) = take_held_recovery(manager, id, generation)? else {
+        return Ok(());
+    };
+    // Reads the store again, so a target or setting that has changed since
+    // then still cancels the retry.
+    let status = schedule_reconnect_checked(
+        app,
+        manager,
+        held.profile.clone(),
+        held.attempt,
+        &held.reason,
+        Some(generation),
+    )?;
+    let retrying = status.status == "reconnecting";
+    {
+        let mut failures = manager
+            .failures
+            .lock()
+            .map_err(|_| "隧道状态锁已损坏".to_string())?;
+        if retrying {
+            failures.remove(id);
+        } else {
+            failures.insert(id.to_string(), status.clone());
+        }
+    }
+    set_resume_profile(app, manager, &held.profile, retrying);
+    emit_status_changed(app, id, &status);
+    Ok(())
+}
+
+// Called under the lifecycle lock. The retry stays scheduled.
+pub(super) fn scheduled_attempt(
+    manager: &TunnelManager,
+    profile: &Profile,
+) -> Result<Option<ReconnectAttempt>, String> {
+    Ok(manager
+        .reconnects
+        .lock()
+        .map_err(|_| "重连任务状态锁已损坏".to_string())?
+        .get(&profile.id)
+        .filter(|task| same_resume_target(&task.profile, profile))
+        .map(|task| task.attempt))
 }
 
 pub(super) fn cancel_reconnect_task(
@@ -139,6 +372,16 @@ pub(super) fn reconnect_generation(
         .lock()
         .map_err(|_| "重连取消状态锁已损坏".to_string())?;
     Ok(*guard.entry(profile_id.to_string()).or_insert(0))
+}
+
+pub(super) fn reconnect_generations(
+    manager: &TunnelManager,
+) -> Result<HashMap<String, u64>, String> {
+    Ok(manager
+        .reconnect_generations
+        .lock()
+        .map_err(|_| "重连取消状态锁已损坏".to_string())?
+        .clone())
 }
 
 pub(super) fn bump_reconnect_generation(
@@ -192,36 +435,91 @@ pub(super) fn cancel_all_reconnect_tasks(manager: &TunnelManager) -> Result<Vec<
     Ok(reconnect_profiles)
 }
 
+fn take_reconnect_task(
+    manager: &TunnelManager,
+    id: &str,
+    expected_generation: u64,
+) -> Result<ReconnectTask, String> {
+    let current_generation = reconnect_generation(manager, id)?;
+    let mut tasks = manager
+        .reconnects
+        .lock()
+        .map_err(|_| "重连任务状态锁已损坏")?;
+    if current_generation != expected_generation
+        || tasks
+            .get(id)
+            .is_none_or(|task| task.generation != expected_generation)
+    {
+        return Err("自动重连已取消。".to_string());
+    }
+    tasks
+        .remove(id)
+        .ok_or_else(|| "自动重连已取消。".to_string())
+}
+
 pub(super) fn prepare_reconnect_start(
     app: &AppHandle,
     manager: &TunnelManager,
     profile: &mut Profile,
     expected_generation: u64,
 ) -> Result<ReconnectAttempt, String> {
-    let current_generation = reconnect_generation(manager, &profile.id)?;
-    let task = {
-        let mut guard = manager
-            .reconnects
-            .lock()
-            .map_err(|_| "重连任务状态锁已损坏".to_string())?;
-        let Some(task) = guard.get(&profile.id) else {
-            return Err("自动重连已取消。".to_string());
-        };
-        if task.generation != expected_generation || current_generation != expected_generation {
-            return Err("自动重连已取消。".to_string());
+    // Called under the lifecycle lock. A stale worker cannot consume a newer
+    // task or delete its intent. No task lock is held during file I/O.
+    let task = take_reconnect_task(manager, &profile.id, expected_generation)?;
+    let stored = match current_reconnect_profile(app, &task.profile) {
+        Ok(stored) => stored,
+        Err(error) => {
+            // Never start from settings that cannot be confirmed. Count this as
+            // a failed attempt so that the usual backoff applies.
+            let attempt = next_reconnect_attempt(
+                &task.profile,
+                false,
+                Some(task.attempt),
+                StartFailureKind::ProfileUnreadable,
+            )
+            .unwrap_or(task.attempt);
+            let status = schedule_reconnect_checked(
+                app,
+                manager,
+                task.profile,
+                attempt,
+                &error,
+                Some(expected_generation),
+            )?;
+            emit_status_changed(app, &profile.id, &status);
+            return Err(error);
         }
-        guard.remove(&profile.id)
     };
+    match checked_reconnect_profile(stored) {
+        Ok(current_profile) => {
+            *profile = current_profile;
+            Ok(task.attempt)
+        }
+        Err(error) => {
+            let status = TunnelStatus {
+                status: "failed",
+                tunnel_mode: None,
+                flow_control: None,
+                active_endpoint: None,
+                detail: error.clone(),
+                pid: None,
+                last_connected_at: task.profile.last_connected_at,
+            };
+            remember_failure(app, manager, &task.profile, &status)?;
+            emit_status_changed(app, &profile.id, &status);
+            Err(error)
+        }
+    }
+}
 
-    let Some(task) = task else {
-        return Err("自动重连已取消。".to_string());
-    };
-    let Some(current_profile) = current_reconnect_profile(app, &task.profile)? else {
-        return Err("自动重连已取消：配置已删除、连接目标已变更或已关闭自动重连。".to_string());
-    };
-    validate_profile(&current_profile)?;
-    *profile = current_profile;
-    Ok(task.attempt)
+// The file may have been edited by hand since the tunnel was started.
+fn checked_reconnect_profile(stored: Option<Profile>) -> Result<Profile, String> {
+    let profile = stored.ok_or_else(|| {
+        "自动重连已取消：配置已删除、连接目标已变更或已关闭自动重连。".to_string()
+    })?;
+    validate_profile(&profile)?;
+    check_proxy_scope(&profile)?;
+    Ok(profile)
 }
 
 pub(super) fn current_reconnect_profile(
@@ -231,6 +529,15 @@ pub(super) fn current_reconnect_profile(
     Ok(load_profiles_inner(app)?
         .into_iter()
         .find(|profile| can_resume(profile) && same_resume_target(previous, profile)))
+}
+
+// A read error says nothing about the saved settings, so it must not cancel a
+// retry or a restart record. Both read the store again before they start SSH.
+pub(super) fn retry_profile(
+    stored: Result<Option<Profile>, String>,
+    live: &Profile,
+) -> Option<Profile> {
+    stored.unwrap_or_else(|_| can_resume(live).then(|| live.clone()))
 }
 
 pub(super) fn reconnect_status(
@@ -271,6 +578,8 @@ pub(super) fn handle_exited_tunnel(
         Ok(TunnelStatus {
             status: "failed",
             tunnel_mode: None,
+            flow_control: None,
+            active_endpoint: None,
             detail: detail.to_string(),
             pid: None,
             last_connected_at: profile.last_connected_at,
@@ -286,15 +595,38 @@ pub(super) fn schedule_reconnect_checked(
     reason: &str,
     expected_generation: Option<u64>,
 ) -> Result<TunnelStatus, String> {
-    let Some(profile) = current_reconnect_profile(app, &profile)? else {
+    let blocked = proxy_reconfirmation_required(manager, &profile.id);
+    let stored = current_reconnect_profile(app, &profile);
+    if let Err(error) = &stored {
+        push_tunnel_log(
+            app,
+            &manager.logs,
+            "WARN",
+            Some(&profile.id),
+            &format!("重连前暂时无法读取配置：{error}"),
+        );
+    }
+    let held_generation = match expected_generation {
+        Some(generation) => generation,
+        None => reconnect_generation(manager, &profile.id)?,
+    };
+    let retry = retry_profile(stored, &profile);
+    let Some(profile) = admit_retry(manager, retry, attempt, reason, held_generation)? else {
         return Ok(TunnelStatus {
             status: "failed",
             tunnel_mode: None,
-            detail: reason.to_string(),
+            flow_control: None,
+            active_endpoint: None,
+            detail: if blocked {
+                PROXY_RECONFIRM.to_string()
+            } else {
+                reason.to_string()
+            },
             pid: None,
             last_connected_at: profile.last_connected_at,
         });
     };
+    let attempt = attempt.with_reason(reason);
     let delay = attempt.delay(profile.reconnect_interval_seconds);
     let next_attempt_at = Instant::now() + delay;
     let generation = {
@@ -310,6 +642,8 @@ pub(super) fn schedule_reconnect_checked(
             return Ok(TunnelStatus {
                 status: "failed",
                 tunnel_mode: None,
+                flow_control: None,
+                active_endpoint: None,
                 detail: "自动重连已取消。".to_string(),
                 pid: None,
                 last_connected_at: profile.last_connected_at,
@@ -333,6 +667,17 @@ pub(super) fn schedule_reconnect_checked(
     };
 
     let status = attempt.status(&profile, delay.as_secs());
+    if attempt.helper_notice == HelperNotice::Notify {
+        push_app_event(
+            app,
+            manager,
+            "WARN",
+            "tunnel",
+            "自动释放助手持续不可用",
+            "连续三次无法启动远端助手，仍将自动重试。请检查服务器的 Python 3 环境、命令执行权限和运行日志。",
+            Some(&profile.id),
+        );
+    }
     push_tunnel_log(
         app,
         &manager.logs,
@@ -403,6 +748,7 @@ pub(super) fn start_tunnel_monitor(app: &AppHandle) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(3));
         let state = app.state::<TunnelManager>();
+        retry_unsaved_resume(&app, state.inner());
         let profile_ids = {
             let Ok(guard) = state.children.lock() else {
                 continue;
@@ -441,6 +787,185 @@ pub(super) fn resolve_profile_id_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_proxy_refusals_preserve_backoff_without_authorizing_sharing() {
+        let mut profile = Profile {
+            reconnect_enabled: true,
+            ..default_profile()
+        };
+        let mut previous = Some(ReconnectAttempt::RESTORE_START);
+        for n in 1..=15 {
+            let retry =
+                next_reconnect_attempt(&profile, false, previous, StartFailureKind::ProxyRetry)
+                    .unwrap();
+            let status = retry.status(&profile, 5);
+            assert_eq!(status.status, "reconnecting");
+            assert!(status.detail.contains("代理验证未通过"));
+            assert_eq!(retry.number, n);
+            assert!(!retry.waiting_for_port && !profile.allow_unverified_proxy);
+            previous = Some(retry);
+        }
+        let resumed =
+            next_reconnect_attempt(&profile, false, previous, StartFailureKind::Network).unwrap();
+        assert!(!resumed.waiting_for_proxy);
+        assert_eq!(resumed.delay(10), Duration::from_secs(60));
+        profile.reconnect_enabled = false;
+        assert!(
+            next_reconnect_attempt(&profile, false, previous, StartFailureKind::ProxyRetry)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn countdown_names_a_proxy_that_missed_the_local_check() {
+        let profile = Profile {
+            reconnect_enabled: true,
+            ..default_profile()
+        };
+        let next = |previous, failure, reason| {
+            next_reconnect_attempt(&profile, false, previous, failure)
+                .unwrap()
+                .with_reason(reason)
+        };
+        let missed = next(None, StartFailureKind::ProxyRetry, PROXY_MISSED_LOOPBACK);
+        let status = missed.status(&profile, 5);
+        assert_eq!(status.status, "reconnecting");
+        assert_eq!(
+            status.detail,
+            "代理未连到本机校验地址，已阻止共享。请在代理软件中将 127.0.0.1 设为直连。将在 5 秒后第 1 次重试。"
+        );
+        // A later refusal must not inherit the earlier advice.
+        let other = next(Some(missed), StartFailureKind::ProxyRetry, "503");
+        assert_eq!(
+            other.status(&profile, 5).detail,
+            "本地代理验证未通过，已阻止共享。将在 5 秒后第 2 次重试。"
+        );
+        let offline = next(
+            Some(missed),
+            StartFailureKind::Network,
+            PROXY_MISSED_LOOPBACK,
+        );
+        assert!(!offline.missed_loopback);
+    }
+
+    #[test]
+    fn an_unreadable_store_keeps_the_retry_but_a_changed_one_cancels_it() {
+        let live = Profile {
+            reconnect_enabled: true,
+            ..default_profile()
+        };
+        let unreadable = || Err("读取配置失败".to_string());
+        assert_eq!(
+            retry_profile(unreadable(), &live).map(|p| p.id),
+            Some(live.id.clone())
+        );
+        // Deleted, retargeted or disabled in a store that was read.
+        assert!(retry_profile(Ok(None), &live).is_none());
+        let single_run = Profile {
+            reconnect_enabled: false,
+            ..live
+        };
+        assert!(retry_profile(unreadable(), &single_run).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_store_backs_off_and_replaces_the_earlier_reason() {
+        let profile = Profile {
+            reconnect_enabled: true,
+            tunnel_mode: TunnelMode::AutoRelease,
+            ..default_profile()
+        };
+        let next = |previous, failure| {
+            next_reconnect_attempt(&profile, false, Some(previous), failure).unwrap()
+        };
+        let mut attempt = next(
+            next(
+                ReconnectAttempt::FIRST_DISCONNECT,
+                StartFailureKind::ProxyRetry,
+            ),
+            StartFailureKind::RemotePort,
+        );
+        attempt.helper_notice = HelperNotice::Notify;
+        for number in 4..=12 {
+            attempt = next(attempt, StartFailureKind::ProfileUnreadable);
+            assert_eq!(attempt.number, number);
+            assert_eq!(attempt.helper_notice, HelperNotice::Sent);
+            assert_eq!(
+                attempt.status(&profile, 5).detail,
+                format!("暂时无法读取已保存的配置，隧道尚未启动。将在 5 秒后第 {number} 次重试。")
+            );
+        }
+        assert_eq!(attempt.delay(3), Duration::from_secs(60));
+        assert_eq!(attempt.delay(u16::MAX), Duration::from_secs(3600));
+        let first = ReconnectAttempt::FIRST_DISCONNECT;
+        assert_eq!(first.delay(0), Duration::from_secs(3));
+        let recovered = next(attempt, StartFailureKind::Network);
+        assert!(!recovered.store_unreadable);
+    }
+
+    #[test]
+    fn a_hand_edited_profile_is_checked_before_a_retry_uses_it() {
+        assert!(checked_reconnect_profile(None).is_err());
+        let valid = default_profile();
+        assert!(checked_reconnect_profile(Some(valid.clone())).is_ok());
+        let invalid = Profile {
+            connect_timeout_seconds: 0,
+            ..valid
+        };
+        assert!(checked_reconnect_profile(Some(invalid)).is_err());
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_take_a_new_task_for_the_same_id() {
+        let manager = TunnelManager::default();
+        let profile = default_profile();
+        let id = profile.id.clone();
+        let old = reconnect_generation(&manager, &id).unwrap();
+        let current = bump_reconnect_generation(&manager, &id).unwrap();
+        manager.reconnects.lock().unwrap().insert(
+            id.clone(),
+            ReconnectTask {
+                profile,
+                attempt: ReconnectAttempt::FIRST_DISCONNECT,
+                generation: current,
+                next_attempt_at: Instant::now(),
+            },
+        );
+        assert!(take_reconnect_task(&manager, &id, old).is_err());
+        assert_eq!(
+            take_reconnect_task(&manager, &id, current)
+                .unwrap()
+                .generation,
+            current
+        );
+        assert!(take_reconnect_task(&manager, &id, current).is_err());
+    }
+
+    #[test]
+    fn sustained_helper_failure_warns_once_per_recovery_cycle() {
+        let mut previous = ReconnectAttempt::RESTORE_START;
+        let profile = Profile {
+            reconnect_enabled: true,
+            tunnel_mode: TunnelMode::AutoRelease,
+            ..default_profile()
+        };
+        for n in 1..=30 {
+            let failure = if n == 2 || n == 10 {
+                StartFailureKind::Network
+            } else {
+                StartFailureKind::HelperUnavailable
+            };
+            let attempt = next_reconnect_attempt(&profile, false, Some(previous), failure).unwrap();
+            assert_eq!(attempt.helper_notice == HelperNotice::Notify, n == 5);
+            previous = attempt;
+        }
+        assert_eq!(previous.helper_notice, HelperNotice::Sent);
+        assert_eq!(
+            ReconnectAttempt::FIRST_DISCONNECT.helper_notice,
+            HelperNotice::Counting(0)
+        );
+    }
 
     #[test]
     fn reconnect_interval_doubles_after_three_attempts_and_respects_longer_intervals() {

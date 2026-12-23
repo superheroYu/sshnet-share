@@ -39,16 +39,16 @@ $env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path 'src-tauri\target\local-au
 $smoke = python.exe -I -B tests/run_ssh_app_smoke.py --build-only | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$smoke.exe -or !$smoke.identifier) { throw 'Smoke build failed' }
 foreach ($case in 'starve','hiccup','latency','probe','soak','up','freeze','appkill') {
-    python.exe -I -B tests/fable/verify_app.py $case --exe $smoke.exe --identifier $smoke.identifier
+    python.exe -I -B tests/regression/verify_app.py $case --exe $smoke.exe --identifier $smoke.identifier
     if ($LASTEXITCODE -ne 0) { throw "Failed $case" }
 }
 foreach ($case in 'silent137','killed','killed1','other3') {
-    python.exe -I -B tests/fable/verify_app.py hiccup --flavour $case --exe $smoke.exe --identifier $smoke.identifier
+    python.exe -I -B tests/regression/verify_app.py hiccup --flavour $case --exe $smoke.exe --identifier $smoke.identifier
     if ($LASTEXITCODE -ne 0) { throw "Failed $case" }
 }
 ```
 
-The four standalone scripts are in [tests/fable](../tests/fable/README.md). The tests check actual data, processes, and resume records and return a nonzero exit code on failure. Each build uses a unique app identifier, a separate user directory, and temporary keys. Run cases that share an identifier sequentially. The rate limit applies only to the byte stream between test processes. The scripts suspend or forcibly terminate only processes they started.
+The four standalone scripts are in [tests/regression](../tests/regression/README.md). The tests check actual data, processes, and resume records and return a nonzero exit code on failure. Each build uses a unique app identifier, a separate user directory, and temporary keys. Run cases that share an identifier sequentially. The rate limit applies only to the byte stream between test processes. The scripts suspend or forcibly terminate only processes they started.
 
 ## Code Changes And Acceptance Criteria
 
@@ -73,7 +73,7 @@ The client runs its own embedded helper on every connection. Connections from di
 
 ## Additional Verification
 
-Run the [desktop and Rust regression checks](auto-release.md) and the [supplementary checks for the four standalone scripts](../tests/fable/README.md). The standard and auto-release desktop tests can reuse the isolated build created above. Use a dedicated test machine for high-rate resets. The optional WSL command assumes that Ubuntu 22.04 is already running.
+Run the [desktop and Rust regression checks](auto-release.md) and the [supplementary checks for the four standalone scripts](../tests/regression/README.md). The standard and auto-release desktop tests can reuse the isolated build created above. Use a dedicated test machine for high-rate resets. The optional WSL command assumes that Ubuntu 22.04 is already running.
 
 ```powershell
 python.exe -I -B tests/ssh_app_smoke.py --exe $smoke.exe --identifier $smoke.identifier

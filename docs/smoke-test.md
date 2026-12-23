@@ -1,8 +1,8 @@
 # SSHNet Share Pre-Release Smoke Test
 
-Date: 2026-05-20
+Date: 2026-12-23
 
-This is the finite pre-release smoke test for `0.1.0`.
+This checklist covers `0.1.5`. Use the [isolated checks](stability-0.1.5.md#verification) on any machine with live tunnels. Reserve installation, restart and manual checks for a separate test environment.
 
 It intentionally does not try to cover every Windows/OpenSSH/server combination or long-duration reconnect scenario. Those are post-release feedback items.
 
@@ -13,8 +13,8 @@ Run from the repository root:
 ```powershell
 npm run build
 npm run test:e2e
-& $env:USERPROFILE\.cargo\bin\cargo.exe test --locked
-& $env:USERPROFILE\.cargo\bin\cargo.exe clippy --all-targets --locked -- -D warnings
+& $env:USERPROFILE\.cargo\bin\cargo.exe test --locked --manifest-path src-tauri/Cargo.toml
+& $env:USERPROFILE\.cargo\bin\cargo.exe clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 git diff --check
 ```
 
@@ -40,7 +40,7 @@ src-tauri/target/release/bundle/nsis/
 Expected artifact pattern:
 
 ```text
-SSHNet Share_0.1.0_x64-setup.exe
+SSHNet Share_0.1.5_x64-setup.exe
 ```
 
 ## Manual App Smoke
@@ -136,7 +136,7 @@ The updater endpoint is `https://github.com/superheroYu/sshnet-share/releases/la
 3. Confirm download/install requires the user to press the install button.
 4. If testing with a real release endpoint, confirm update events appear in the notification stream.
 
-## Tunnel recovery
+## Tunnel Recovery
 
 1. Run both [Windows loopback tests](ssh-loopback.md) to verify retry on a busy remote port after a disconnect or loss of SSH responses.
 2. Start two trusted test profiles with auto reconnect enabled. Stop one manually. Exit the app from the tray, then relaunch it. Only the other profile should reconnect.

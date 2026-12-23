@@ -1,6 +1,7 @@
 export type CheckStatus = "ready" | "warning" | "pending" | "error";
 export type ProxyProtocol = "http" | "socks5";
 export type TunnelMode = "standard" | "autoRelease";
+export type FlowControl = "stable" | "throughput" | "weakNetwork";
 export type AuthMethod = "key" | "agent" | "password";
 export type SectionKey = "profiles" | "connections" | "logs" | "settings";
 export type EditorTab = "general" | "advanced";
@@ -48,6 +49,8 @@ export interface LocalProxyDiscoveryResult {
 
 export interface TunnelStatus {
   tunnelMode?: TunnelMode | null;
+  flowControl?: FlowControl | null;
+  activeEndpoint?: ActiveEndpoint | null;
   status:
     | "connecting"
     | "authenticating"
@@ -182,26 +185,36 @@ export interface SshConfigHost {
   identityFile?: string | null;
 }
 
-export interface Profile {
+export interface ProxyTrustScope {
   id: string;
-  schemaVersion: number;
-  name: string;
   localProxyHost: "127.0.0.1";
   localProxyPort: number;
   localProxyProtocol: ProxyProtocol;
-  tunnelMode?: TunnelMode;
   sshHost: string;
   sshPort: number;
   sshUser: string;
+  remoteBindHost: "127.0.0.1";
+  remoteProxyPort: number;
+}
+
+export interface ActiveEndpoint extends ProxyTrustScope {
+  allowUnverifiedProxy: boolean;
+}
+
+export interface Profile extends ActiveEndpoint {
+  schemaVersion: number;
+  name: string;
+  unverifiedProxyScope?: ProxyTrustScope | null;
+  tunnelMode?: TunnelMode;
   authMethod: AuthMethod;
   privateKeyPath: string;
   connectTimeoutSeconds: number;
+  helperStartupTimeoutSeconds: number;
+  flowControl: FlowControl;
   reconnectEnabled: boolean;
   reconnectIntervalSeconds: number;
   rememberSshPassword: boolean;
   lastConnectedAt?: number | null;
-  remoteBindHost: "127.0.0.1";
-  remoteProxyPort: number;
   noProxy: string[];
 }
 

@@ -14,15 +14,18 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Server,
   Square,
   Trash2,
+  TriangleAlert,
 } from "lucide-react";
 import type { LocaleText } from "../../i18n/localeText";
 import type { LanguageSetting, Profile, TunnelStatus } from "../../types/domain";
 import { isStoppableTunnelStatus } from "../../types/domain";
 import {
+  displayError,
   displayProfileName,
   displayReconnectDetail,
   displayTunnelDetail,
@@ -30,11 +33,14 @@ import {
   formatLastConnection,
   tunnelStatusLabel,
 } from "../../lib/display";
-import { firstProfileValidationError } from "../../lib/profile";
+import { firstProfileValidationError, runningEndpoint } from "../../lib/profile";
 
 interface ProfilesWorkspaceProps {
   text: LocaleText;
   profiles: Profile[];
+  profilesLoaded: boolean;
+  isLoadingProfiles: boolean;
+  loadProfilesError: string | null;
   visibleProfiles: Profile[];
   selectedIds: string[];
   selectedProfileId: string;
@@ -53,6 +59,7 @@ interface ProfilesWorkspaceProps {
   canReorder: boolean;
   reorderProfiles: (sourceId: string, targetId: string) => void;
   moveProfile: (profileId: string, direction: -1 | 1) => void;
+  retryLoadProfiles: () => void;
   createNewProfile: () => void;
   startProfiles: (targetProfiles?: Profile[]) => void;
   stopProfiles: (targetProfiles?: Profile[]) => void;
@@ -72,6 +79,9 @@ interface ProfilesWorkspaceProps {
 export function ProfilesWorkspace({
   text,
   profiles,
+  profilesLoaded,
+  isLoadingProfiles,
+  loadProfilesError,
   visibleProfiles,
   selectedIds,
   selectedProfileId,
@@ -90,6 +100,7 @@ export function ProfilesWorkspace({
   canReorder,
   reorderProfiles,
   moveProfile,
+  retryLoadProfiles,
   createNewProfile,
   startProfiles,
   stopProfiles,
@@ -159,13 +170,15 @@ export function ProfilesWorkspace({
     (profile) => tunnelStatuses[profile.id]?.status === "stopping",
   );
   const { activeProxyCount, activeSshServerCount } = useMemo(() => {
-    const runningProfiles = profiles.filter((profile) => tunnelStatuses[profile.id]?.status === "running");
+    const endpoints = profiles
+      .filter((profile) => tunnelStatuses[profile.id]?.status === "running")
+      .map((profile) => runningEndpoint(profile, tunnelStatuses[profile.id]));
     return {
       activeProxyCount: new Set(
-        runningProfiles.map((profile) => `${profile.localProxyHost}:${profile.localProxyPort}`),
+        endpoints.map((endpoint) => `${endpoint.localProxyHost}:${endpoint.localProxyPort}`),
       ).size,
       activeSshServerCount: new Set(
-        runningProfiles.map((profile) => `${profile.sshHost.trim().toLowerCase()}:${profile.sshPort}`),
+        endpoints.map((endpoint) => `${endpoint.sshHost.trim().toLowerCase()}:${endpoint.sshPort}`),
       ).size,
     };
   }, [profiles, tunnelStatuses]);
@@ -224,7 +237,12 @@ export function ProfilesWorkspace({
                       </div>
                     ) : (
                       <div className="primary-actions">
-                        <button className="accent-button" type="button" onClick={createNewProfile}>
+                        <button
+                          className="accent-button"
+                          type="button"
+                          onClick={createNewProfile}
+                          disabled={!profilesLoaded}
+                        >
                           <Plus size={16} />
                           {text.toolbar.create}
                         </button>
@@ -363,7 +381,26 @@ export function ProfilesWorkspace({
                   </div>
     
                   <div className="table-body">
-                    {visibleProfiles.length === 0 ? (
+                    {!profilesLoaded ? (
+                      // Stay blank during the initial load. The list is not known to be empty yet.
+                      loadProfilesError !== null ? (
+                        <div className="profiles-empty profiles-load-error" role="alert">
+                          <TriangleAlert className="profiles-empty-icon" aria-hidden />
+                          <strong>{text.table.loadFailedTitle}</strong>
+                          <p>{text.table.loadFailedHint}</p>
+                          <p>{displayError(loadProfilesError, text)}</p>
+                          <button
+                            className="toolbar-button empty-state-action"
+                            type="button"
+                            onClick={retryLoadProfiles}
+                            disabled={isLoadingProfiles}
+                          >
+                            <RefreshCw size={16} />
+                            {text.table.retryLoad}
+                          </button>
+                        </div>
+                      ) : null
+                    ) : visibleProfiles.length === 0 ? (
                       <div className="profiles-empty">
                         <EmptyIcon className="profiles-empty-icon" aria-hidden />
                         <strong>{emptyTitle}</strong>
@@ -391,6 +428,7 @@ export function ProfilesWorkspace({
                     ) : null}
                     {visibleProfiles.map((profile, index) => {
                       const status = tunnelStatuses[profile.id];
+                      const endpoint = isConnectionsView ? runningEndpoint(profile, status) : profile;
                       const isSelected = selectedIds.includes(profile.id);
                       const isDragging = draggingId === profile.id;
                       const isDropTarget =
@@ -540,7 +578,7 @@ export function ProfilesWorkspace({
                           <div className="name-cell">
                             <strong>{profileDisplayName}</strong>
                             <span>
-                              SSH · {profile.localProxyProtocol.toUpperCase()}
+                              SSH · {endpoint.localProxyProtocol.toUpperCase()}
                               {mode && ` · ${text.tunnelMode[mode]}`}
                             </span>
                           </div>
@@ -549,13 +587,13 @@ export function ProfilesWorkspace({
                             <strong>{tunnelStatusLabel(status?.status, text)}</strong>
                             <small>{retry?.label ?? detail}</small>
                           </div>
-                          <span>{profile.localProxyPort}</span>
+                          <span>{endpoint.localProxyPort}</span>
                           <span>
-                            {profile.sshHost}
-                            <small>{profile.sshPort}</small>
+                            {endpoint.sshHost}
+                            <small>{endpoint.sshPort}</small>
                           </span>
-                          <span>{profile.remoteProxyPort}</span>
-                          <span>{profile.localProxyProtocol.toUpperCase()}</span>
+                          <span>{endpoint.remoteProxyPort}</span>
+                          <span>{endpoint.localProxyProtocol.toUpperCase()}</span>
                           <span className={isConnectionsView ? "connection-duration" : undefined}>
                             {isConnectionsView ? (
                               <>

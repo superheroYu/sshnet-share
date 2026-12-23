@@ -56,17 +56,15 @@ def http_target(port):
     return f"CONNECT {loop.HOST}:{port} HTTP/1.1\r\n\r\n".encode()
 
 
-def proxy(protocol, echo_port):
+def proxy(protocol, echo_port, remote):
     async def serve(reader, writer):
         upstream = None
         try:
             if protocol == "http":
                 request = await reader.readuntil(b"\r\n\r\n")
-                if request.startswith(b"CONNECT example.com:443 "):  # Local app probe only.
-                    writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
-                    await writer.drain()
-                    return
                 if request != http_target(echo_port):
+                    await loop.verify_http_probe(reader, writer, request, remote.app)
+                    remote.probes += 1
                     return
                 reply = b"HTTP/1.1 200 OK\r\n\r\n"
             else:
@@ -82,7 +80,7 @@ def proxy(protocol, echo_port):
             writer.write(reply)
             await writer.drain()
             await asyncio.gather(relay(reader, upstream), relay(response, writer))
-        except (asyncio.IncompleteReadError, ConnectionError):
+        except (asyncio.IncompleteReadError, ConnectionError, TimeoutError):
             pass  # The app's TCP probe can exit before a handshake.
         finally:
             if upstream:
@@ -191,6 +189,8 @@ class Helper:
 
 class Remote:
     def __init__(self, folder, ports):
+        self.app = None
+        self.probes = 0
         self.script = folder / HELPER.name
         source = HELPER.read_bytes()
         self.script.write_bytes(source)
@@ -281,7 +281,7 @@ async def exercise(command, folder, config, remote, ports, blocker, echo_port):
     async def ready(name):
         def check():
             require(app.poll() is None, "The test app exited early")
-            profiles = json.loads((config / "profiles.json").read_bytes())
+            profiles = loop.read_live_json(config / "profiles.json")
             stamp = next(p.get("lastConnectedAt") for p in profiles if p["id"] == name)
             if stamp and stamp > stamps[name]:
                 stamps[name] = stamp
@@ -298,6 +298,7 @@ async def exercise(command, folder, config, remote, ports, blocker, echo_port):
         report("nine concurrent binary transfers and half-closes verified across both modes")
 
     with loop.isolated_child(command, folder) as app:
+        remote.app = app
         peer = await ready("socks5")
         standard = await ready("standard")
         await remote.until(lambda: remote.runs[http] and remote.runs[http][0].process
@@ -307,6 +308,7 @@ async def exercise(command, folder, config, remote, ports, blocker, echo_port):
         report(f"independent listener retained port {http}")
         blocker.close()
         active = await ready("http")
+        require(remote.probes >= 3, "Expected verified HTTP probes for both profiles and the bind retry")
         await traffic()
         async with (
             through("socks5", socks, echo_port) as socks_stream,
@@ -349,11 +351,14 @@ async def exercise(command, folder, config, remote, ports, blocker, echo_port):
         report("terminating the app with all three tunnels active")
     await asyncio.wait_for(standard.wait_closed(), 10)
     await remote.until(lambda: all(task.done() for task in remote.tasks), "Helper leaked on exit", 10)
-    require(set(json.loads((config / "resume.json").read_bytes())) == set(ports), "Resume IDs lost")
+    require(set(loop.read_live_json(config / "resume.json")) == set(ports), "Resume IDs lost")
+    previous_probes = remote.probes
     with loop.isolated_child(command, folder) as app:
+        remote.app = app
         active = await ready("http")
         peer = await ready("socks5")
         standard = await ready("standard")
+        require(remote.probes >= previous_probes + 2, "Restart bypassed HTTP verification")
         # Wait until all three profiles are up so only HTTP needs a handshake.
         remote.interrupt_next = True
         active.connection.abort()
@@ -361,7 +366,7 @@ async def exercise(command, folder, config, remote, ports, blocker, echo_port):
                            "Expected the first HTTP recovery handshake to fail")
         report("interrupted one HTTP recovery handshake after restart")
         await asyncio.sleep(1)  # Inspect the saved IDs before the 3-second retry.
-        require(set(json.loads((config / "resume.json").read_bytes())) == set(ports),
+        require(set(loop.read_live_json(config / "resume.json")) == set(ports),
                 "A failed SSH handshake removed an active recovery record")
         await ready("http")
         require(not peer.connection.is_closed() and not standard.is_closed(),
@@ -383,8 +388,8 @@ async def main(command, folder, config):
         async with asyncio.timeout(200), await asyncio.start_server(echo, loop.HOST, 0) as target:
             endpoint = target.sockets[0].getsockname()[1]
             async with (
-                await asyncio.start_server(proxy("http", endpoint), loop.HOST, 0) as http,
-                await asyncio.start_server(proxy("socks5", endpoint), loop.HOST, 0) as socks,
+                await asyncio.start_server(proxy("http", endpoint, remote), loop.HOST, 0) as http,
+                await asyncio.start_server(proxy("socks5", endpoint, remote), loop.HOST, 0) as socks,
                 await loop.ssh_service(host_key, public, remote.forward, remote.connected,
                                        process_factory=remote.dispatch) as ssh,
             ):

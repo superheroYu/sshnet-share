@@ -4,6 +4,28 @@ pub(super) fn known_host_marker(profile: &Profile) -> String {
     host_key_alias(profile)
 }
 
+// OpenSSH reads UserKnownHostsFile as a list and expands % tokens in it, so quote
+// anything beyond plain path characters and double every %. Quoted text has no
+// escapes in 8.1, but newer versions drop a backslash before another backslash or
+// an apostrophe. Only those become '/', which keeps the usual path in ssh messages
+// (and so log redaction) unchanged. "${NAME}" cannot be escaped here.
+pub(super) fn user_known_hosts_option(path: &Path) -> String {
+    let value = path
+        .display()
+        .to_string()
+        .replace('%', "%%")
+        .replace(r"\\", "//")
+        .replace(r"\'", "/'");
+    if value
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || r"\/:._-".contains(ch))
+    {
+        format!("UserKnownHostsFile={value}")
+    } else {
+        format!("UserKnownHostsFile=\"{value}\"")
+    }
+}
+
 pub(super) fn normalize_host_key_line(profile: &Profile, line: &str) -> Option<String> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -92,9 +114,36 @@ pub(super) fn existing_known_host_keys(
         return Ok(Vec::new());
     }
 
-    let raw = fs::read_to_string(&path)
+    read_known_host_keys(&path, marker)
+}
+
+// Only the lines with our marker matter, and those are ASCII. Text in another
+// encoding must not look like a file that cannot be read right now.
+pub(super) fn read_known_host_keys(
+    path: &Path,
+    marker: &str,
+) -> Result<Vec<KnownHostKeyInfo>, String> {
+    let raw = fs::read(path)
         .map_err(|error| format!("读取 known_hosts 失败 {}：{error}", path.display()))?;
-    Ok(known_host_keys_for_marker(&raw, marker))
+    Ok(known_host_keys_for_marker(
+        &String::from_utf8_lossy(&raw),
+        marker,
+    ))
+}
+
+// Keeps every other line byte for byte, whatever its encoding is.
+pub(super) fn replace_known_host_keys(raw: &[u8], marker: &str, keys: &[String]) -> Vec<u8> {
+    let mut replaced = Vec::new();
+    let retained = raw
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| !known_host_line_matches_marker(&String::from_utf8_lossy(line), marker));
+    for line in retained.chain(keys.iter().map(|key| key.as_bytes())) {
+        replaced.extend_from_slice(line);
+        replaced.push(b'\n');
+    }
+    replaced
 }
 
 pub(super) fn known_host_keys_for_marker(raw: &str, marker: &str) -> Vec<KnownHostKeyInfo> {
@@ -155,8 +204,8 @@ pub(super) fn parse_known_host_key(line: &str) -> Option<KnownHostKeyInfo> {
     })
 }
 
-pub(super) fn write_file_replace(path: &Path, raw: &str) -> Result<(), String> {
-    replace_file_contents(path, raw.as_bytes())
+pub(super) fn write_file_replace(path: &Path, raw: impl AsRef<[u8]>) -> Result<(), String> {
+    replace_file_contents(path, raw.as_ref())
         .map_err(|error| format!("保存文件失败 {}：{error}", path.display()))
 }
 

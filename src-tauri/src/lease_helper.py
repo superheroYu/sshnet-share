@@ -14,24 +14,23 @@ import struct
 import threading
 import time
 
-if os.name == "nt":
-    import msvcrt
-
-    for fd in (0, 1):
-        msvcrt.setmode(fd, os.O_BINARY)
-
 HEADER = struct.Struct("!BII")
 MAX_DATA = 16384
-WINDOW = 16
+FLIGHT_CAP = {"--throughput": 64, "--weak-network": 8}.get(sys.argv[2] if len(sys.argv) == 3 else "", 16)
+WINDOW = 64
+SPLIT = min(40, FLIGHT_CAP)
 MAX_STREAMS = 64
-MAX_WAITING = 8
+MAX_WAITING = MAX_STREAMS
 SLOT_GRACE = 0.5
+DRAIN_GRACE = 2
+STALL = 45
+RESERVED = 4
+SHARED = 256
 LEASE = 60
 INTERVAL = 10
 D, W, F, X, A, G, O, P, R = b"DWFXAGOPR"
 
-# Both pipes can stall independently. Never block the TCP event loop on either
-# pipe. Bound queued data even if the peer stops draining stdout.
+# Dedicated pipe threads keep the TCP event loop responsive.
 callbacks = threading.BoundedSemaphore(128)
 streams = {}
 waiting = OrderedDict()
@@ -42,22 +41,73 @@ def frame(kind, sid, data=b""):
     return HEADER.pack(kind, sid, len(data)) + data
 
 
+class Window:
+    """One FIFO entry per D started by the pipe writer, independent of W."""
+
+    def __init__(self, cap=FLIGHT_CAP):
+        self.cap = cap
+        self.pending = deque()
+        self.last = self.base = self.drain = None
+        self.sparse, self.probes = False, 0
+        self.reset(8)
+
+    def reset(self, target):
+        self.target = target
+        self.count = self.size = self.peak = 0
+
+    def ready(self, now):
+        if not self.pending and self.last is not None and now - self.last > 2:
+            self.reset(8)
+            self.last = self.base = self.drain = None
+            self.sparse, self.probes = False, 0
+        return len(self.pending) < self.target
+
+    def sent(self, now, size):
+        self.pending.append((now, size))
+
+    def grant(self, now):
+        if not self.pending:
+            raise ValueError("Unexpected G")
+        self.peak = max(self.peak, len(self.pending))
+        sent, size = self.pending.popleft()
+        delay = now - sent
+        sparse = self.last is not None and now - self.last > 0.2
+        budget = max(0.75, self.cap * 0.04)
+        slow = sparse and self.sparse and delay > budget
+        self.last, self.sparse = now, sparse
+        draining = self.drain is not None and sent < self.drain
+        if not draining and self.drain is not None:
+            self.base = self.drain = None
+        self.base = delay if self.base is None else min(delay, self.base)
+        if slow:
+            self.drain = now
+            self.probes = (self.probes + 1) % 8 if self.target == 2 and len(self.pending) < 2 else 0
+            self.reset(3 if self.probes == 7 else 2)
+        elif not draining and delay > max(budget, self.base * 3):
+            self.drain = now
+            self.reset(max(2, self.target // 2))
+        elif not draining:
+            self.count += 1
+            self.size += size
+            if self.count >= self.target:
+                busy = self.size >= self.target * 4096 and self.peak * 2 >= self.target
+                self.reset(min(self.cap, self.target * 2) if busy else self.target)
+
+
 class Outbox:
     def __init__(self):
         self.changed = threading.Condition()
         self.urgent = deque()
         self.control = deque()
         self.data = OrderedDict()
-        self.credit = WINDOW
-        self.burst = 0
+        self.window = Window()
+        self.burst = self.small = 0
 
     def send(self, kind, sid, payload=b""):
         with self.changed:
             if kind in (P, R):
                 self.urgent.append(frame(kind, sid, payload))
             else:
-                # Stop admitting new streams if closure notices back up. Keep
-                # room for existing streams and their outstanding W/G replies.
                 if kind == O and len(self.control) >= MAX_STREAMS * 3:
                     return False
                 if len(self.control) >= MAX_STREAMS * (WINDOW + 6):
@@ -68,14 +118,11 @@ class Outbox:
 
     def grant(self):
         with self.changed:
-            if self.credit >= WINDOW:
-                os._exit(1)
-            self.credit += 1
+            self.window.grant(time.monotonic())
             self.changed.notify()
 
     async def submit(self, sid, data):
-        # One queued D per stream. Rejoin the tail only after the writer
-        # finishes the frame, so FIN cannot pass data even on a slow pipe.
+        # One queued D per stream. FIN always follows data.
         ready = asyncio.Event()
         with self.changed:
             self.data[sid] = (data, ready)
@@ -85,7 +132,6 @@ class Outbox:
     def discard(self, sid, notify):
         with self.changed:
             self.data.pop(sid, None)
-            # If O has not gone out, the peer never knew about this stream.
             notify = notify and (O, sid) not in self.control
             self.control = deque(item for item in self.control if item[1] != sid)
             if notify:
@@ -97,18 +143,22 @@ class Outbox:
             while True:
                 if self.urgent:
                     return self.urgent.popleft(), None
-                can_send = self.credit and self.data
-                if self.control and (not can_send or self.burst < WINDOW):
+                now = time.monotonic()
+                can_send = self.data and self.window.ready(now)
+                if self.control and (not can_send or self.burst < 16):
                     self.burst += 1
                     return frame(*self.control.popleft()), None
                 if can_send:
                     sid = next(iter(self.data))
+                    if self.window.target == 2 and self.small < 3:
+                        sid = next((i for i, (b, _) in self.data.items() if len(b) <= 1024), sid)
                     # O must be serialized before the first D.
                     if (O, sid) in self.control:
                         return frame(*self.control.popleft()), None
                     self.burst = 0
-                    self.credit -= 1
                     data, ready = self.data.pop(sid)
+                    self.small = self.small + 1 if len(data) <= 1024 and self.small < 3 else 0
+                    self.window.sent(now, len(data))
                     return frame(D, sid, data), ready
                 self.changed.wait()
 
@@ -154,8 +204,7 @@ class Lease:
                 self.changed.notify()
 
     def watch(self):
-        # This process owns the listener and every accepted socket. Direct exit
-        # releases them even if an SSH pipe is stuck, without signalling sshd.
+        # Exit releases only our listener and accepted sockets.
         try:
             with self.changed:
                 while True:
@@ -204,8 +253,7 @@ def read_pipe(loop, lease):
                 return
             if kind == D and 1 <= length <= MAX_DATA:
                 data = read_exact(length)
-                # Return the pipe slot even for a reset stream. Per-stream
-                # credit is separate and returned only after a TCP write.
+                # Even late D consumes one G slot. W follows TCP writes.
                 send(G, 0)
             elif kind in (W, F, X) and length == 0:
                 data = b""
@@ -218,11 +266,28 @@ def read_pipe(loop, lease):
 
 
 class Stream:
+    borrowed = burst = 0
+    recent = deque(maxlen=128)
+    changed = None
+
+    def can_send(self):
+        n = self.unacked
+        if n < RESERVED:
+            return True
+        if n >= WINDOW or Stream.borrowed >= SHARED or (n >= SPLIT and Stream.burst >= WINDOW - SPLIT):
+            return False
+        if n < 2 * RESERVED or Stream.borrowed == n - RESERVED:
+            return True
+        score = Stream.recent.count(self.sid)
+        return n < 2 * RESERVED + score and (Stream.borrowed < SHARED - (WINDOW - RESERVED) or score >= 32)
+
     def __init__(self, sid, sock):
         self.sid = sid
         self.sock = sock
         self.loop = asyncio.get_running_loop()
-        self.out_credit = asyncio.Semaphore(WINDOW)
+        if Stream.changed is None:
+            Stream.changed = asyncio.Event()
+        self.writing = None
         self.unacked = 0
         self.in_credit = WINDOW
         self.inbox = asyncio.Queue(maxsize=WINDOW + 1)  # extra slot for FIN
@@ -235,6 +300,9 @@ class Stream:
     def close(self, notify=False, clean=False):
         if streams.pop(self.sid, None) is None:
             return
+        Stream.borrowed -= max(0, self.unacked - RESERVED)
+        Stream.burst -= max(0, self.unacked - SPLIT)
+        Stream.changed.set()
         if not clean:
             outbox.discard(self.sid, notify)
         for task in self.tasks:
@@ -244,20 +312,22 @@ class Stream:
         self.loop.remove_writer(self.sock)
         self.sock.close()
         if waiting:
-            sock, expiry = waiting.popitem(last=False)
-            expiry.cancel()
-            open_stream(sock)
+            promote()
 
     def finish_if_drained(self):
-        if self.sent_fin and self.applied_fin and not self.unacked:
+        if self.sent_fin and self.applied_fin:
             self.close(clean=True)
 
     def receive(self, kind, data):
         if kind == X:
             self.close()
         elif kind == W and self.unacked:
+            if self.unacked > RESERVED:
+                Stream.borrowed -= 1
+            Stream.burst -= self.unacked > SPLIT
             self.unacked -= 1
-            self.out_credit.release()
+            Stream.recent.append(self.sid)
+            Stream.changed.set()
             self.finish_if_drained()
         elif kind == D and not self.got_fin and self.in_credit:
             self.in_credit -= 1
@@ -277,7 +347,12 @@ class Stream:
                     send(F, self.sid)
                     self.finish_if_drained()
                     return
-                await self.out_credit.acquire()
+                while not self.can_send():
+                    Stream.changed.clear()
+                    await Stream.changed.wait()
+                if self.unacked >= RESERVED:
+                    Stream.borrowed += 1
+                Stream.burst += self.unacked >= SPLIT
                 self.unacked += 1
                 await outbox.submit(self.sid, data)
         except (OSError, RuntimeError):
@@ -292,50 +367,89 @@ class Stream:
                     self.applied_fin = True
                     self.finish_if_drained()
                     return
-                await self.loop.sock_sendall(self.sock, data)
+                rest = memoryview(data)
+                self.writing = time.monotonic()
+                while rest:
+                    try:
+                        size = self.sock.send(rest[:4096])
+                    except (BlockingIOError, InterruptedError):
+                        ready = self.loop.create_future()
+                        def writable():
+                            if not ready.done():
+                                ready.set_result(None)
+                        self.loop.add_writer(self.sock, writable)
+                        try:
+                            await ready
+                        finally:
+                            if self.sock.fileno() >= 0:
+                                self.loop.remove_writer(self.sock)
+                        continue
+                    if size == 0:
+                        raise ConnectionError()
+                    rest = rest[size:]
+                    self.writing = time.monotonic()
+                self.writing = None
                 self.in_credit += 1
                 send(W, self.sid)
         except (OSError, RuntimeError):
             self.close(notify=True)
 
 
+def is_reset(sock):
+    try:
+        if os.name == "nt":
+            # Winsock can return zero SO_ERROR on a reset. Peek preserves FIN.
+            sock.recv(1, socket.MSG_PEEK)
+            return False
+        return bool(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR))
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
+
+
 async def check_sockets(listener):
-    # A blocked send, an exhausted window or an already received FIN can
-    # leave no pending TCP read to notice a reset.
+    pressure = -STALL
     while True:
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.05 if waiting else 0.25)
         if not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
             os._exit(1)
+        now = time.monotonic()
+        if sum(s.writing is not None and now - s.writing >= 1 for s in streams.values()) >= MAX_STREAMS // 2:
+            pressure = now
+        cutoff = now - (STALL if now - pressure <= STALL else 300)
         for stream in list(streams.values()):
-            try:
-                if os.name == "nt":
-                    # Winsock may report SO_ERROR=0 even after a reset. Peek
-                    # without consuming buffered data or treating FIN as RST.
-                    stream.sock.recv(1, socket.MSG_PEEK)
-                    continue
-                if not stream.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
-                    continue
-            except (BlockingIOError, InterruptedError):
-                continue
-            except OSError:
-                pass
-            stream.close(notify=True)
+            if is_reset(stream.sock) or (stream.writing is not None and stream.writing < cutoff):
+                stream.close(notify=True)
+        if waiting:
+            promote()
+            draining = any(s.sent_fin or s.got_fin for s in streams.values())
+            cutoff = time.monotonic() - (DRAIN_GRACE if draining else SLOT_GRACE)
+            for sock, since in list(waiting.items()):
+                if since <= cutoff or is_reset(sock):
+                    del waiting[sock]
+                    sock.close()
 
 
 def open_stream(sock):
     global last_id
     if last_id == 0xFFFFFFFF:
         os._exit(1)
-    if send(O, last_id + 1):
-        last_id += 1
-        Stream(last_id, sock)
-    else:
-        sock.close()
+    if not send(O, last_id + 1):
+        return False
+    last_id += 1
+    Stream(last_id, sock)
+    return True
 
 
-def expire_waiter(sock):
-    if waiting.pop(sock, None) is not None:
-        sock.close()
+def promote():
+    while waiting and len(streams) < MAX_STREAMS:
+        sock, since = next(iter(waiting.items()))
+        if time.monotonic() - since >= DRAIN_GRACE or is_reset(sock):
+            sock.close()
+        elif not open_stream(sock):
+            return  # Control queue full. Retry the same FIFO head next tick.
+        del waiting[sock]
 
 
 async def accept_clients(listener):
@@ -347,20 +461,19 @@ async def accept_clients(listener):
             await asyncio.sleep(0.01)
             continue
         except OSError:
-            # A dead listener must not continue to issue healthy heartbeats.
             os._exit(1)
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         except OSError:
             sock.close()
             await asyncio.sleep(0)
             continue
-        if len(streams) < MAX_STREAMS:
-            open_stream(sock)
-        elif len(waiting) < MAX_WAITING:
-            # Briefly absorb a burst while a previous FIN is in flight. No
-            # reader, task or SSH stream is allocated until a slot is free.
-            waiting[sock] = loop.call_later(SLOT_GRACE, expire_waiter, sock)
+        if len(waiting) >= MAX_WAITING:
+            promote()
+        if len(waiting) < MAX_WAITING:
+            waiting[sock] = time.monotonic()
+            promote()
         else:
             sock.close()
         await asyncio.sleep(0)
@@ -378,7 +491,7 @@ async def main(port):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", port))
         listener.setblocking(False)
-        listener.listen(MAX_STREAMS)
+        listener.listen(MAX_STREAMS + MAX_WAITING)
     except OSError as error:
         listener.close()
         busy = error.errno in (errno.EADDRINUSE, 10048)
@@ -395,10 +508,14 @@ async def main(port):
     await asyncio.gather(accept_clients(listener), check_sockets(listener))
 
 
-# Explicit accept keeps transient resets from disabling Windows Proactor
-# listeners. Only sockets use the selector; pipes have their own threads.
-loop = asyncio.SelectorEventLoop()
-try:
-    loop.run_until_complete(main(int(sys.argv[1])))
-finally:
-    loop.close()
+# Explicit accept handles transient resets on Windows.
+if __name__ == "__main__":
+    if os.name == "nt":
+        import msvcrt
+        for fd in (0, 1):
+            msvcrt.setmode(fd, os.O_BINARY)
+    loop = asyncio.SelectorEventLoop()
+    try:
+        loop.run_until_complete(main(int(sys.argv[1])))
+    finally:
+        loop.close()

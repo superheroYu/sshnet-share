@@ -1,12 +1,14 @@
 # Local Package Build Guide
 
-Date: 2026-05-20
+Date: 2026-12-22
 
 This guide explains how to build the Windows NSIS installer for SSHNet Share locally.
 
 ## Output Files
 
-The local build writes installer artifacts under:
+The following paths use the default Cargo target directory. To isolate a build, set `CARGO_TARGET_DIR` before building and replace `src-tauri/target` with that directory. The [isolated checks](stability-0.1.5.md#verification) use a separate directory below `src-tauri/target`.
+
+The default NSIS output directory is
 
 ```text
 src-tauri/target/release/bundle/nsis/
@@ -14,8 +16,8 @@ src-tauri/target/release/bundle/nsis/
 
 Release-like builds with updater signing enabled should produce:
 
-- `SSHNet Share_0.1.0_x64-setup.exe` - Windows NSIS installer.
-- `SSHNet Share_0.1.0_x64-setup.exe.sig` - Tauri updater signature for the installer.
+- `SSHNet Share_0.1.5_x64-setup.exe` - Windows NSIS installer.
+- `SSHNet Share_0.1.5_x64-setup.exe.sig` - Tauri updater signature for the installer.
 
 Install-only local smoke builds may produce only the `.exe`. The `.sig` is required for updater/release validation.
 
@@ -82,11 +84,12 @@ The environment variables are only set for the current PowerShell session.
 
 ## Local Smoke Test Build
 
-For a quick local install test without validating updater artifacts, use a temporary Tauri config override that disables updater artifact generation. Do not commit this temporary file.
+For a local build without updater signing, use a temporary Tauri configuration file. Keep this override outside version control. Use a new output directory for each build.
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-$localConfig = Join-Path $env:TEMP "sshnet-tauri-local-build.json"
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path ("src-tauri\target\review-" + [guid]::NewGuid().ToString("N"))
+$localConfig = Join-Path $env:TEMP ("sshnet-local-" + [guid]::NewGuid().ToString("N") + ".json")
 @'
 {
   "bundle": {
@@ -95,14 +98,14 @@ $localConfig = Join-Path $env:TEMP "sshnet-tauri-local-build.json"
 }
 '@ | Set-Content -LiteralPath $localConfig -Encoding UTF8
 
-npm run tauri build -- --config $localConfig --runner "$env:USERPROFILE\.cargo\bin\cargo.exe"
+npm run tauri build -- --ci --bundles nsis --config $localConfig --runner "$env:USERPROFILE\.cargo\bin\cargo.exe"
 Remove-Item -LiteralPath $localConfig -Force
 ```
 
-Then install:
+Only run the installer on a separate test machine or during planned downtime. Leave it closed on a machine with active shares.
 
 ```powershell
-& "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.0_x64-setup.exe"
+& (Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis\SSHNet Share_0.1.5_x64-setup.exe")
 ```
 
 Smoke test at least:
@@ -118,7 +121,7 @@ Smoke test at least:
 
 ### Build Hangs After Installer Appears
 
-If `SSHNet Share_0.1.0_x64-setup.exe` appears but `.sig` does not during a release-like build, the build is usually waiting for the updater signing password.
+If `SSHNet Share_0.1.5_x64-setup.exe` appears but `.sig` does not during a release-like build, the build is usually waiting for the updater signing password.
 
 Set:
 
@@ -151,8 +154,8 @@ Stop-Process -Id <process id> -Force
 Remove old local artifacts before rebuilding:
 
 ```powershell
-Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.0_x64-setup.exe" -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.0_x64-setup.exe.sig" -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.5_x64-setup.exe" -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.5_x64-setup.exe.sig" -Force -ErrorAction SilentlyContinue
 ```
 
 Then rerun the build command.
@@ -164,8 +167,8 @@ Before using a local package as a release candidate:
 ```powershell
 npm run build
 npm run test:e2e
-& $env:USERPROFILE\.cargo\bin\cargo.exe test --locked
-& $env:USERPROFILE\.cargo\bin\cargo.exe clippy --all-targets --locked -- -D warnings
+& $env:USERPROFILE\.cargo\bin\cargo.exe test --locked --manifest-path src-tauri/Cargo.toml
+& $env:USERPROFILE\.cargo\bin\cargo.exe clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 git diff --check
 ```
 

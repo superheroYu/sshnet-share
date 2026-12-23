@@ -1,0 +1,2 @@
+# The embedded command and the loopback verification fixtures use these exact bytes.
+src-tauri/src/lease_helper.py text eol=lf

@@ -106,6 +106,17 @@ enum TunnelMode {
     AutoRelease,
 }
 
+// Older profiles used a boolean. Both values migrate to the conservative
+// default. Increasing the ceiling now requires an explicit selection.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum FlowControl {
+    #[default]
+    Stable,
+    Throughput,
+    WeakNetwork,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
@@ -123,6 +134,12 @@ struct Profile {
     local_proxy_port: u16,
     #[serde(default = "default_local_proxy_protocol")]
     local_proxy_protocol: ProxyProtocol,
+    #[serde(default)]
+    allow_unverified_proxy: bool,
+    #[serde(default)]
+    flow_control: FlowControl,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unverified_proxy_scope: Option<ProxyScope>,
     #[serde(default = "default_ssh_host")]
     ssh_host: String,
     #[serde(default = "default_ssh_port")]
@@ -135,6 +152,8 @@ struct Profile {
     private_key_path: String,
     #[serde(default = "default_connect_timeout_seconds")]
     connect_timeout_seconds: u16,
+    #[serde(default = "default_helper_startup_timeout_seconds")]
+    helper_startup_timeout_seconds: u16,
     #[serde(default)]
     reconnect_enabled: bool,
     #[serde(default = "default_reconnect_interval_seconds")]
@@ -191,17 +210,44 @@ struct TunnelManager {
     failures: Mutex<HashMap<String, TunnelStatus>>,
     reconnects: Mutex<HashMap<String, ReconnectTask>>,
     reconnect_generations: Mutex<HashMap<String, u64>>,
+    // An unverified proxy exception cannot cross a rejected listener change.
+    proxy_reconfirm: Mutex<HashSet<String>>,
+    // Keep the first approved listener across SSH sessions, including idle
+    // disconnects in which no forwarded connection saw a replacement.
+    proxy_listener_pins: Mutex<HashMap<String, ListenerId>>,
     store_lock: Mutex<()>,
     resume_lock: Mutex<()>,
+    // Changes to the restart records that have not been saved. Lock it after
+    // resume_lock.
+    resume_journal: Mutex<ResumeJournal>,
+    // Retries that became due while a replaced proxy was being verified.
+    held_recoveries: Mutex<HashMap<String, HeldRecovery>>,
     tray_task: Mutex<Option<&'static str>>,
+    tray_language: Mutex<TrayLanguage>,
     logs: Arc<TunnelLogStore>,
     events: Arc<AppEventStore>,
+}
+
+// kill() returns before Windows has ended the process. The callers hold state
+// locks, so a process that Windows cannot end must not block them forever.
+fn kill_and_wait(child: &mut Child) -> std::io::Result<()> {
+    child.kill()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait()?.is_none() {
+        if Instant::now() > deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
 }
 
 struct ManagedChild {
     child: Child,
     profile: Profile,
     lease: Option<LeaseHealth>,
+    proxy_owner: Option<ProxyOwner>,
+    relay: Option<StandardRelay>,
     last_connected_at: Option<u64>,
     #[cfg(windows)]
     _job: WindowsJob,
@@ -217,12 +263,13 @@ impl ManagedChild {
                     child,
                     profile,
                     lease: None,
+                    proxy_owner: None,
+                    relay: None,
                     last_connected_at: None,
                     _job: job,
                 }),
                 Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = kill_and_wait(&mut child);
                     Err(error)
                 }
             }
@@ -234,6 +281,8 @@ impl ManagedChild {
                 child,
                 profile,
                 lease: None,
+                proxy_owner: None,
+                relay: None,
                 last_connected_at: None,
             })
         }
@@ -247,12 +296,8 @@ impl ManagedChild {
         self.child.try_wait()
     }
 
-    fn kill(&mut self) -> std::io::Result<()> {
-        self.child.kill()
-    }
-
-    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait()
+    fn kill_and_wait(&mut self) -> std::io::Result<()> {
+        kill_and_wait(&mut self.child)
     }
 }
 
@@ -325,10 +370,31 @@ impl Drop for WindowsJob {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ActiveEndpoint {
+    #[serde(flatten)]
+    scope: ProxyScope,
+    allow_unverified_proxy: bool,
+}
+
+impl From<&Profile> for ActiveEndpoint {
+    fn from(p: &Profile) -> Self {
+        Self {
+            scope: ProxyScope::from(p),
+            allow_unverified_proxy: p.allow_unverified_proxy,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TunnelStatus {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     tunnel_mode: Option<TunnelMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flow_control: Option<FlowControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_endpoint: Option<ActiveEndpoint>,
     detail: String,
     pid: Option<u32>,
     last_connected_at: Option<u64>,
@@ -566,6 +632,9 @@ use diagnostics::*;
 #[path = "proxy.rs"]
 mod proxy;
 use proxy::*;
+#[path = "proxy_owner.rs"]
+mod proxy_owner;
+use proxy_owner::*;
 #[path = "environment.rs"]
 mod environment;
 use environment::*;
@@ -657,9 +726,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_environment_status,
             load_profiles,
-            load_profile,
             save_profiles,
-            save_profile,
             list_ssh_config_hosts,
             probe_local_proxy,
             discover_local_proxies,
@@ -677,6 +744,7 @@ pub fn run() {
             get_startup_preferences,
             set_startup_preferences,
             set_tray_language,
+            restart_after_failed_install,
             export_diagnostic_bundle,
             has_saved_ssh_password,
             forget_saved_ssh_password,

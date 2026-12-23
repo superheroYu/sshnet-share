@@ -11,6 +11,7 @@ import type {
 } from "../../types/domain";
 import type { DefaultNumberSettingKey } from "../../lib/appSettings";
 import type { LocaleText } from "../../i18n/localeText";
+import { NoProxyInput } from "../editor/NoProxyInput";
 
 interface SettingsPageProps {
   appSettings: AppSettings;
@@ -339,10 +340,9 @@ export function SettingsPage({
           ) : null}
           <label className="wide-field">
             {text.settings.defaultNoProxy}
-            <input
-              value={appSettings.defaultProfile.noProxy.join(",")}
-              onChange={(event) => onUpdateDefaultNoProxy(event.currentTarget.value)}
-              placeholder="localhost,127.0.0.1,::1"
+            <NoProxyInput
+              value={appSettings.defaultProfile.noProxy}
+              onChange={onUpdateDefaultNoProxy}
             />
           </label>
         </div>

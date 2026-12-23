@@ -41,6 +41,9 @@ pub(super) struct DiagnosticProfileSummary {
     reconnect_enabled: bool,
     reconnect_interval_seconds: u16,
     connect_timeout_seconds: u16,
+    helper_startup_timeout_seconds: u16,
+    allow_unverified_proxy: bool,
+    flow_control: FlowControl,
     remember_ssh_password: bool,
     has_private_key_path: bool,
     no_proxy_count: usize,
@@ -157,9 +160,7 @@ pub(super) fn diagnostic_bundle_contents(
     ])
 }
 
-pub(super) fn diagnostic_profiles_summary(
-    profiles: &[Profile],
-) -> DiagnosticProfilesSummary {
+pub(super) fn diagnostic_profiles_summary(profiles: &[Profile]) -> DiagnosticProfilesSummary {
     DiagnosticProfilesSummary {
         profile_count: profiles.len(),
         profiles: profiles
@@ -176,6 +177,9 @@ pub(super) fn diagnostic_profiles_summary(
                 reconnect_enabled: profile.reconnect_enabled,
                 reconnect_interval_seconds: profile.reconnect_interval_seconds,
                 connect_timeout_seconds: profile.connect_timeout_seconds,
+                helper_startup_timeout_seconds: profile.helper_startup_timeout_seconds,
+                allow_unverified_proxy: profile.allow_unverified_proxy,
+                flow_control: profile.flow_control,
                 remember_ssh_password: profile.remember_ssh_password,
                 has_private_key_path: !profile.private_key_path.trim().is_empty(),
                 no_proxy_count: profile.no_proxy.len(),
@@ -288,11 +292,15 @@ pub(super) fn unique_diagnostic_bundle_path(diagnostics_dir: &Path) -> PathBuf {
             return path;
         }
     }
-    diagnostics_dir.join(format!("sshnet-diagnostic-{}-fallback.zip", current_time_millis()))
+    diagnostics_dir.join(format!(
+        "sshnet-diagnostic-{}-fallback.zip",
+        current_time_millis()
+    ))
 }
 
 fn pretty_json<T: Serialize>(value: &T) -> Result<String, String> {
-    serde_json::to_string_pretty(value).map_err(|error| format!("serialize diagnostic json failed: {error}"))
+    serde_json::to_string_pretty(value)
+        .map_err(|error| format!("serialize diagnostic json failed: {error}"))
 }
 
 pub(super) fn diagnostic_readme() -> String {

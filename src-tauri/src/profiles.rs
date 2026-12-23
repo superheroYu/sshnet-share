@@ -17,9 +17,7 @@ pub(super) fn known_hosts_status(
         });
     }
 
-    let raw = fs::read_to_string(&path)
-        .map_err(|error| format!("读取 known_hosts 失败 {}：{error}", path.display()))?;
-    let trusted_keys = known_host_keys_for_marker(&raw, &marker);
+    let trusted_keys = read_known_host_keys(&path, &marker)?;
     let trusted_key_set_id = known_host_key_set_id(&trusted_keys);
 
     Ok(KnownHostsStatus {
@@ -49,12 +47,16 @@ pub(super) fn default_profile() -> Profile {
         local_proxy_host: "127.0.0.1".to_string(),
         local_proxy_port: 2334,
         local_proxy_protocol: ProxyProtocol::Http,
+        allow_unverified_proxy: false,
+        flow_control: FlowControl::Stable,
+        unverified_proxy_scope: None,
         ssh_host: "example.com".to_string(),
         ssh_port: 22,
         ssh_user: "appuser".to_string(),
         auth_method: AuthMethod::Key,
         private_key_path: String::new(),
         connect_timeout_seconds: DEFAULT_CONNECT_TIMEOUT_SECONDS,
+        helper_startup_timeout_seconds: default_helper_startup_timeout_seconds(),
         reconnect_enabled: false,
         reconnect_interval_seconds: DEFAULT_RECONNECT_INTERVAL_SECONDS,
         remember_ssh_password: false,
@@ -127,10 +129,10 @@ pub(super) fn validate_profile(profile: &Profile) -> Result<(), String> {
         return Err("Profile ID 不能为空".to_string());
     }
     if profile.local_proxy_host != "127.0.0.1" {
-        return Err("0.1.0 仅允许本地代理地址为 127.0.0.1".to_string());
+        return Err("仅允许本地代理地址为 127.0.0.1".to_string());
     }
     if profile.remote_bind_host != "127.0.0.1" {
-        return Err("0.1.0 仅允许远端绑定地址为 127.0.0.1".to_string());
+        return Err("仅允许远端绑定地址为 127.0.0.1".to_string());
     }
     if profile.ssh_host.trim().is_empty() {
         return Err("SSH Host 不能为空".to_string());
@@ -140,7 +142,7 @@ pub(super) fn validate_profile(profile: &Profile) -> Result<(), String> {
     }
     if matches!(profile.auth_method, AuthMethod::Pageant) {
         return Err(
-            "Pageant authentication is not supported in 0.1.0. Use an SSH key, OpenSSH ssh-agent, or password authentication.".to_string(),
+            "Pageant authentication is not supported. Use an SSH key, OpenSSH ssh-agent, or password authentication.".to_string(),
         );
     }
     validate_ssh_target_field("SSH Host", &profile.ssh_host)?;
@@ -154,6 +156,9 @@ pub(super) fn validate_profile(profile: &Profile) -> Result<(), String> {
     }
     if !(3..=60).contains(&profile.connect_timeout_seconds) {
         return Err("连接超时必须在 3-60 秒范围内".to_string());
+    }
+    if !(5..=180).contains(&profile.helper_startup_timeout_seconds) {
+        return Err("助手启动超时必须在 5-180 秒范围内".to_string());
     }
     if !(3..=3600).contains(&profile.reconnect_interval_seconds) {
         return Err("重连间隔必须在 3-3600 秒范围内".to_string());
@@ -186,12 +191,15 @@ pub(super) fn validate_private_key_path(value: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Ok(());
     }
+    // The path is a separate argument after -i, so ordinary spaces inside it are safe.
     if trimmed != value
         || value
             .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
+            .any(|ch| ch.is_control() || (ch.is_whitespace() && ch != ' '))
     {
-        return Err("Private key path cannot contain whitespace or control characters".to_string());
+        return Err(
+            "Private key path cannot start or end with whitespace, or contain control characters or whitespace other than ordinary spaces".to_string(),
+        );
     }
     if value.starts_with('-') {
         return Err("Private key path cannot start with '-'".to_string());
@@ -284,6 +292,10 @@ pub(super) fn profile_last_connected_at(app: &AppHandle, profile_id: &str) -> Op
         .into_iter()
         .find(|profile| profile.id == profile_id)
         .and_then(|profile| profile.last_connected_at)
+}
+
+pub(super) fn default_helper_startup_timeout_seconds() -> u16 {
+    30
 }
 
 pub(super) fn default_connect_timeout_seconds() -> u16 {

@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
@@ -32,12 +32,23 @@ import {
   loadAppSettings,
   resolveColorMode,
 } from "../lib/appSettings";
-import { createProfile, fallbackProfile, firstProfileValidationError, initialChecks } from "../lib/profile";
+import {
+  createProfile,
+  editProfile,
+  fallbackProfile,
+  firstProfileValidationError,
+  initialChecks,
+  normalizeLoadedProfile,
+  proxyTrustFields,
+  runningEndpoint,
+  settingsOf,
+} from "../lib/profile";
 import { buildServerCommand, buildSshPreview } from "../lib/sshPreview";
 import {
   displayBackendDetail,
   displayError,
   displayProfileName,
+  unverifiedProxyDetail,
 } from "../lib/display";
 import { useAppLogs } from "./useAppLogs";
 import { useAppEvents } from "./useAppEvents";
@@ -47,6 +58,19 @@ import { useKnownHostsController } from "./useKnownHostsController";
 import { useSshPasswordPrompt } from "./useSshPasswordPrompt";
 import { useTunnelStatuses } from "./useTunnelStatuses";
 
+// The ref already holds the new value when code continues after an await. The state
+// follows with the next render.
+function useLatestState<T>(initial: T) {
+  const [value, setValue] = useState<T>(initial);
+  const latest = useRef(value);
+  const setLatest = (next: SetStateAction<T>) => {
+    latest.current =
+      typeof next === "function" ? (next as (current: T) => T)(latest.current) : next;
+    setValue(latest.current);
+  };
+  return [value, setLatest, latest] as const;
+}
+
 export function useAppController() {
   const [activeSection, setActiveSection] = useState<SectionKey>("profiles");
   const [appSettings, setAppSettings] = useState<AppSettings>(() => loadAppSettings());
@@ -54,19 +78,26 @@ export function useAppController() {
     resolveColorMode(appSettings.colorMode),
   );
   const [, setChecks] = useState<EnvironmentCheck[]>(initialChecks);
-  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profiles, setProfiles, latestProfiles] = useLatestState<Profile[]>([]);
+  // The list is only known after a successful load. Changing or saving it before
+  // then could replace stored profiles with an incomplete list.
+  const [profilesLoaded, setProfilesLoaded] = useState(false);
+  const [isLoadingProfiles, setIsLoadingProfiles] = useState(true);
+  const [loadProfilesError, setLoadProfilesError] = useState<string | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState("");
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [draftProfile, setDraftProfile] = useState<Profile>(fallbackProfile);
-  const [isDirty, setIsDirty] = useState(false);
+  const [draftProfile, setDraftProfile, latestDraft] = useLatestState<Profile>(fallbackProfile);
+  const [isDirty, setIsDirty, latestDirty] = useLatestState<boolean>(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editorTab, setEditorTab] = useState<EditorTab>("general");
   const [searchQuery, setSearchQuery] = useState("");
   const [sshConfigHosts, setSshConfigHosts] = useState<SshConfigHost[]>([]);
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
   const [proxyDiscovery, setProxyDiscovery] = useState<LocalProxyDiscoveryResult | null>(null);
+  const proxyRequest = useRef(0);
   const [isBusy, setIsBusy] = useState(false);
   const [isProbingProxy, setIsProbingProxy] = useState(false);
   const [isDiscoveringProxy, setIsDiscoveringProxy] = useState(false);
@@ -142,13 +173,28 @@ export function useAppController() {
   const { tunnelStatuses, refreshTunnelStatuses, beginTunnelCommand } = useTunnelStatuses(
     text,
     (profileId, lastConnectedAt) => {
-      setProfiles((current) => current.map((profile) =>
-        profile.id === profileId ? { ...profile, lastConnectedAt } : profile,
-      ));
+      const connected = (profile: Profile) =>
+        profile.id === profileId ? { ...profile, lastConnectedAt } : profile;
+      profilesOnDisk.current = profilesOnDisk.current.map(connected);
+      setProfiles((current) => current.map(connected));
       setDraftProfile((current) => current.id === profileId ? { ...current, lastConnectedAt } : current);
     },
   );
   const pendingDiscardResolverRef = useRef<((proceed: boolean) => void) | null>(null);
+  // A created or copied profile is listed at once, but only saving it may write it to disk.
+  const unsavedNewId = useRef<string | null>(null);
+  // The list as it is on disk.
+  const profilesOnDisk = useRef<Profile[]>([]);
+  const lastWrite = useRef<Promise<unknown>>(Promise.resolve());
+  // The running save of the draft.
+  const pendingSave = useRef<Promise<unknown> | null>(null);
+  // Counts the clicks that open, close or leave the editor. A click that still waits
+  // for a save gives way to a later one.
+  const leaveRequest = useRef(0);
+
+  useEffect(() => {
+    setSaveError(null);
+  }, [draftProfile.id]);
 
   useEffect(() => {
     return () => {
@@ -281,28 +327,7 @@ export function useAppController() {
         );
       });
 
-    invoke<Profile[]>("load_profiles")
-      .then((storedProfiles) => {
-        const nextProfiles = storedProfiles;
-        const firstProfile = nextProfiles[0] ?? null;
-        setProfiles(nextProfiles);
-        setSelectedProfileId(firstProfile?.id ?? "");
-        setSelectedIds([]);
-        setDraftProfile(firstProfile ?? fallbackProfile);
-        setIsEditorOpen(false);
-        setIsDirty(false);
-        resetKnownHostsState();
-        if (firstProfile) {
-          void refreshKnownHostsStatus(firstProfile);
-        }
-        void refreshTunnelStatuses(nextProfiles);
-      })
-      .catch((error) =>
-        appendLog(
-          "ERROR",
-          textRef.current.messages.loadProfilesFailed(displayError(error, textRef.current)),
-        ),
-      );
+    void loadProfiles();
 
     invoke<SshConfigHost[]>("list_ssh_config_hosts")
       .then(setSshConfigHosts)
@@ -351,13 +376,14 @@ export function useAppController() {
     if (!query) {
       return source;
     }
-    return source.filter((profile) =>
-      [profile.name, profile.sshHost, profile.sshUser, String(profile.localProxyPort)]
+    return source.filter((profile) => {
+      const endpoint = activeSection === "connections" ? runningEndpoint(profile, tunnelStatuses[profile.id]) : profile;
+      return [profile.name, endpoint.sshHost, endpoint.sshUser, String(endpoint.localProxyPort), String(endpoint.remoteProxyPort)]
         .join(" ")
         .toLowerCase()
-        .includes(query),
-    );
-  }, [activeProfiles, activeSection, profiles, searchQuery]);
+        .includes(query);
+    });
+  }, [activeProfiles, activeSection, profiles, searchQuery, tunnelStatuses]);
 
   const selectedProfiles = useMemo(
     () => profiles.filter((profile) => selectedIds.includes(profile.id)),
@@ -412,20 +438,64 @@ export function useAppController() {
   // visible list matches that array 1:1 — i.e. the full Profiles view with no search
   // filter and no unsaved edits in flight.
   const canReorderProfiles =
-    activeSection === "profiles" && !searchQuery.trim() && !isDirty && !isBusy && !isSaving;
+    profilesLoaded &&
+    activeSection === "profiles" &&
+    !searchQuery.trim() &&
+    !isDirty &&
+    !isBusy &&
+    !isSaving;
 
   useEffect(() => {
     if (selectedProfile && selectedProfile.id !== draftProfile.id && !isDirty) {
       setDraftProfile(selectedProfile);
-      setProxyProbe(null);
-      setProxyDiscovery(null);
+      resetProxyState();
       resetKnownHostsState();
       void refreshKnownHostsStatus(selectedProfile);
     }
   }, [draftProfile.id, isDirty, selectedProfile]);
 
+  async function loadProfiles() {
+    setIsLoadingProfiles(true);
+    try {
+      const storedProfiles = await invoke<Profile[]>("load_profiles");
+      const nextProfiles = storedProfiles.map(normalizeLoadedProfile);
+      const firstProfile = nextProfiles[0] ?? null;
+      unsavedNewId.current = null;
+      profilesOnDisk.current = nextProfiles;
+      setProfiles(nextProfiles);
+      setSelectedProfileId(firstProfile?.id ?? "");
+      setSelectedIds([]);
+      setDraftProfile(firstProfile ?? fallbackProfile);
+      setIsEditorOpen(false);
+      setIsDirty(false);
+      resetKnownHostsState();
+      if (firstProfile) {
+        void refreshKnownHostsStatus(firstProfile);
+      }
+      void refreshTunnelStatuses(nextProfiles);
+      setLoadProfilesError(null);
+      setProfilesLoaded(true);
+    } catch (error) {
+      setLoadProfilesError(String(error));
+      appendLog(
+        "ERROR",
+        textRef.current.messages.loadProfilesFailed(displayError(error, textRef.current)),
+      );
+    } finally {
+      setIsLoadingProfiles(false);
+    }
+  }
+
+  function retryLoadProfiles() {
+    // Reloading later would discard the current selection and any unsaved draft.
+    if (profilesLoaded || isLoadingProfiles) {
+      return;
+    }
+    void loadProfiles();
+  }
+
   function requestDiscardConfirm(): Promise<boolean> {
-    if (!isDirty) {
+    if (!latestDirty.current) {
       return Promise.resolve(true);
     }
     const stale = pendingDiscardResolverRef.current;
@@ -451,22 +521,51 @@ export function useAppController() {
     resolver?.(false);
   }
 
-  async function selectProfile(profile: Profile) {
-    const isSameDraft = profile.id === draftProfile.id;
+  // Asks before leaving unsaved edits. Discarding a profile that was never saved
+  // also takes it off the list. Returns false to stay. Callers must read the draft and
+  // the list again afterwards, because a save may have finished meanwhile.
+  async function leaveDraft() {
+    const request = ++leaveRequest.current;
+    do {
+      // Only the result of a running save tells whether there are unsaved edits.
+      while (pendingSave.current) {
+        await pendingSave.current;
+      }
+      if (request !== leaveRequest.current || !(await requestDiscardConfirm())) {
+        return false;
+      }
+      // The keyboard can still reach the save button behind the question.
+    } while (pendingSave.current);
+    const discardedId = unsavedNewId.current;
+    if (discardedId) {
+      unsavedNewId.current = null;
+      setProfiles((current) => current.filter((profile) => profile.id !== discardedId));
+      setSelectedIds((current) => current.filter((id) => id !== discardedId));
+    }
+    return true;
+  }
+
+  // The clicked row may show settings that were replaced while the click waited.
+  function listedProfile(clicked: Profile) {
+    return latestProfiles.current.find((profile) => profile.id === clicked.id) ?? clicked;
+  }
+
+  async function selectProfile(clicked: Profile) {
+    const isSameDraft = clicked.id === latestDraft.current.id;
     if (!isSameDraft) {
-      const proceed = await requestDiscardConfirm();
-      if (!proceed) {
+      if (!(await leaveDraft())) {
         return;
       }
+      const profile = listedProfile(clicked);
       setSelectedProfileId(profile.id);
       setDraftProfile(profile);
       setIsDirty(false);
-      setProxyProbe(null);
-      setProxyDiscovery(null);
+      resetProxyState();
       resetKnownHostsState();
       void refreshKnownHostsStatus(profile);
     } else {
-      setSelectedProfileId(profile.id);
+      leaveRequest.current += 1;
+      setSelectedProfileId(clicked.id);
     }
     setIsEditorOpen(true);
   }
@@ -479,22 +578,22 @@ export function useAppController() {
     setSelectedConnectionId(null);
   }
 
-  async function openProfileEditor(profile: Profile) {
-    const isSameDraft = profile.id === draftProfile.id;
+  async function openProfileEditor(clicked: Profile) {
+    const isSameDraft = clicked.id === latestDraft.current.id;
     if (!isSameDraft) {
-      const proceed = await requestDiscardConfirm();
-      if (!proceed) {
+      if (!(await leaveDraft())) {
         return;
       }
+      const profile = listedProfile(clicked);
       setSelectedProfileId(profile.id);
       setDraftProfile(profile);
       setIsDirty(false);
-      setProxyProbe(null);
-      setProxyDiscovery(null);
+      resetProxyState();
       resetKnownHostsState();
       void refreshKnownHostsStatus(profile);
     } else {
-      setSelectedProfileId(profile.id);
+      leaveRequest.current += 1;
+      setSelectedProfileId(clicked.id);
     }
     setIsEditorOpen(true);
     setSearchQuery("");
@@ -529,11 +628,11 @@ export function useAppController() {
   }
 
   function updateDraft<K extends keyof Profile>(key: K, value: Profile[K]) {
-    setDraftProfile((current) => ({ ...current, [key]: value }));
+    setDraftProfile((current) => editProfile(current, { [key]: value }));
     setIsDirty(true);
-    if (key === "localProxyPort" || key === "localProxyProtocol") {
-      setProxyProbe(null);
-      setProxyDiscovery(null);
+    setSaveError(null);
+    if (key === "allowUnverifiedProxy" || proxyTrustFields.some((field) => field === key)) {
+      resetProxyState();
     }
     if (key === "sshHost" || key === "sshPort") {
       resetKnownHostsState();
@@ -546,6 +645,7 @@ export function useAppController() {
       | "sshPort"
       | "remoteProxyPort"
       | "connectTimeoutSeconds"
+      | "helperStartupTimeoutSeconds"
       | "reconnectIntervalSeconds",
     event: ChangeEvent<HTMLInputElement>,
   ) {
@@ -601,46 +701,64 @@ export function useAppController() {
     );
   }
 
-  async function persistProfiles(nextProfiles: Profile[], message = text.messages.saved) {
+  // Keeps the row of a new profile that has not been saved yet.
+  function showStoredProfiles() {
+    const stored = profilesOnDisk.current;
+    const newId = unsavedNewId.current;
+    setProfiles((current) => [
+      ...stored,
+      ...current.filter(({ id }) => id === newId && !stored.some((profile) => profile.id === id)),
+    ]);
+  }
+
+  // Writes run one after another. Each builds its list when its turn comes, so that it
+  // cannot bring back what an earlier one replaced or removed.
+  function writeProfiles(change: (stored: Profile[]) => Profile[]) {
+    const write = lastWrite.current.then(async () => {
+      profilesOnDisk.current = await invoke<Profile[]>("save_profiles", {
+        profiles: change(profilesOnDisk.current),
+      });
+      showStoredProfiles();
+      return profilesOnDisk.current;
+    });
+    lastWrite.current = write.catch(() => undefined);
+    return write;
+  }
+
+  // The caller updates the draft, because only it knows which edits were saved.
+  async function persistProfiles(change: (stored: Profile[]) => Profile[], message: string) {
     setIsSaving(true);
     try {
-      const saved = await invoke<Profile[]>("save_profiles", { profiles: nextProfiles });
-      const nextDraft =
-        saved.find((profile) => profile.id === draftProfile.id) ?? saved[0] ?? fallbackProfile;
-      setProfiles(saved);
-      setDraftProfile(
-        (current) => saved.find((profile) => profile.id === current.id) ?? saved[0] ?? fallbackProfile,
-      );
-      if (!saved.length) {
-        setSelectedProfileId("");
-        setSelectedIds([]);
-        setSelectedConnectionId(null);
-        setIsEditorOpen(false);
-        resetKnownHostsState();
-      } else if (!saved.some((profile) => profile.id === selectedProfileId)) {
-        setSelectedProfileId(nextDraft.id);
-      }
-      setIsDirty(false);
+      const saved = await writeProfiles(change);
       appendLog("INFO", message);
       void refreshTunnelStatuses(saved);
       return saved;
     } catch (error) {
       appendLog("ERROR", text.messages.saveProfilesFailed(displayError(error, text)));
-      return null;
+      throw error;
     } finally {
       setIsSaving(false);
     }
   }
 
   async function persistReorderedProfiles(nextProfiles: Profile[]) {
-    const previousProfiles = profiles;
+    const order = new Map(nextProfiles.map((profile, index) => [profile.id, index]));
+    const position = (profile: Profile) => order.get(profile.id) ?? order.size;
     setProfiles(nextProfiles);
     try {
-      const saved = await invoke<Profile[]>("save_profiles", { profiles: nextProfiles });
-      setProfiles(saved);
+      await writeProfiles((stored) => [...stored].sort((a, b) => position(a) - position(b)));
     } catch (error) {
-      setProfiles(previousProfiles);
-      appendLog("ERROR", text.messages.saveProfilesFailed(displayError(error, text)));
+      showStoredProfiles();
+      const message = text.messages.saveProfilesFailed(displayError(error, text));
+      appendLog("ERROR", message);
+      // The rows jump back. The event shows why while the runtime log is hidden.
+      void invoke("record_app_event", {
+        level: "ERROR",
+        category: "app",
+        title: text.messages.reorderFailedTitle,
+        message,
+        profileId: null,
+      }).catch(() => undefined);
     }
   }
 
@@ -679,33 +797,74 @@ export function useAppController() {
     void persistReorderedProfiles(nextProfiles);
   }
 
-  async function saveDraft() {
+  function saveDraft() {
+    const save: Promise<Profile | null> = writeDraft().finally(() => {
+      if (pendingSave.current === save) {
+        pendingSave.current = null;
+      }
+    });
+    pendingSave.current = save;
+    return save;
+  }
+
+  async function writeDraft() {
+    if (!profilesLoaded) {
+      return null;
+    }
     const validationError = firstProfileValidationError(draftProfile, profiles, text);
     if (validationError) {
       appendLog("ERROR", text.messages.invalidProfile(validationError));
       return null;
     }
-    const nextProfiles = profiles.some((profile) => profile.id === draftProfile.id)
-      ? profiles.map((profile) => (profile.id === draftProfile.id ? draftProfile : profile))
-      : [...profiles, draftProfile];
-    const saved = await persistProfiles(
-      nextProfiles,
-      text.messages.profileSaved(displayProfileName(draftProfile.name, text)),
-    );
-    return saved?.find((profile) => profile.id === draftProfile.id) ?? null;
+    setSaveError(null);
+    let saved: Profile[];
+    try {
+      saved = await persistProfiles(
+        (stored) =>
+          stored.some((profile) => profile.id === draftProfile.id)
+            ? stored.map((profile) => (profile.id === draftProfile.id ? draftProfile : profile))
+            : [...stored, draftProfile],
+        text.messages.profileSaved(displayProfileName(draftProfile.name, text)),
+      );
+    } catch (error) {
+      if (latestDraft.current.id === draftProfile.id) {
+        setSaveError(String(error));
+        setIsEditorOpen(true);
+      }
+      return null;
+    }
+    const savedDraft = saved.find((profile) => profile.id === draftProfile.id) ?? null;
+    if (unsavedNewId.current === draftProfile.id) {
+      unsavedNewId.current = null;
+    }
+    // Edits made while the file was being written are still unsaved. An editor without
+    // unsaved edits must never keep showing the replaced settings.
+    if (
+      savedDraft &&
+      (settingsOf(latestDraft.current) === settingsOf(draftProfile) ||
+        (latestDraft.current.id === savedDraft.id && !latestDirty.current))
+    ) {
+      setDraftProfile(savedDraft);
+      setIsDirty(false);
+    }
+    return savedDraft;
   }
 
   async function createNewProfile() {
-    const proceed = await requestDiscardConfirm();
-    if (!proceed) {
+    if (!profilesLoaded) {
+      return;
+    }
+    if (!(await leaveDraft())) {
       return;
     }
 
+    const listedCount = latestProfiles.current.length;
     const profile = createProfile({
       ...defaultProfileOverrides(appSettings),
-      name: text.profile.newName(profiles.length + 1),
-      remoteProxyPort: 27890 + profiles.length,
+      name: text.profile.newName(listedCount + 1),
+      remoteProxyPort: 27890 + listedCount,
     });
+    unsavedNewId.current = profile.id;
     setSearchQuery("");
     setActiveSection("profiles");
     setProfiles((current) => [...current, profile]);
@@ -713,24 +872,22 @@ export function useAppController() {
     setSelectedIds([profile.id]);
     setDraftProfile(profile);
     setIsDirty(true);
-    setProxyProbe(null);
-    setProxyDiscovery(null);
+    resetProxyState();
     resetKnownHostsState();
     setIsEditorOpen(true);
   }
 
   async function copyProfile() {
-    if (!hasSingleVisibleSelection) {
+    if (!profilesLoaded || !hasSingleVisibleSelection) {
       return;
     }
-    const proceed = await requestDiscardConfirm();
-    if (!proceed) {
+    const selected = visibleSelectedProfiles[0];
+    if (!(await leaveDraft())) {
       return;
     }
 
-    const source = visibleSelectedProfiles[0];
-    const profile = createProfile({
-      ...source,
+    const source = listedProfile(selected);
+    const profile = editProfile(source, {
       id:
         typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID()
@@ -738,65 +895,93 @@ export function useAppController() {
       name: text.profile.cloneName(source.name),
       remoteProxyPort: source.remoteProxyPort + 1,
     });
+    unsavedNewId.current = profile.id;
     setProfiles((current) => [...current, profile]);
     setSelectedProfileId(profile.id);
     setSelectedIds([profile.id]);
     setDraftProfile(profile);
     setIsDirty(true);
-    setProxyProbe(null);
-    setProxyDiscovery(null);
+    resetProxyState();
     resetKnownHostsState();
     setIsEditorOpen(true);
   }
 
-  async function deleteSelectedProfiles() {
-    const targets = visibleSelectedProfiles;
-    if (!targets.length) {
-      return;
+  // Returns the error if the shorter list could not be saved. The shown list stays unchanged then.
+  async function deleteProfiles(targets: Profile[]): Promise<string | null> {
+    if (!profilesLoaded || !targets.length) {
+      return null;
     }
-    if (targets.some((profile) => profile.id === draftProfile.id)) {
+    if (targets.some((profile) => profile.id === latestDraft.current.id)) {
+      // The write below waits for a running save, so the question does not have to.
+      leaveRequest.current += 1;
       const proceed = await requestDiscardConfirm();
       if (!proceed) {
-        return;
+        return null;
       }
     }
 
     const active = targets.filter((profile) => isStoppableTunnelStatus(tunnelStatuses[profile.id]?.status));
     if (active.length && !(await stopProfiles(active))) {
-      return;
+      return null;
     }
     const targetIds = new Set(targets.map((profile) => profile.id));
-    const nextProfiles = profiles.filter((profile) => !targetIds.has(profile.id));
-    const nextSelectedProfile = nextProfiles[0] ?? null;
-    setSelectedProfileId(nextSelectedProfile?.id ?? "");
-    setSelectedIds([]);
-    setDraftProfile(nextSelectedProfile ?? fallbackProfile);
-    setProxyProbe(null);
-    setProxyDiscovery(null);
-    resetKnownHostsState();
-    if (targetIds.has(draftProfile.id)) {
-      setIsEditorOpen(false);
+    const message = text.messages.deletedProfiles(targets.length);
+    // A new profile may be on its way to the disk.
+    await lastWrite.current;
+    if (profilesOnDisk.current.some((profile) => targetIds.has(profile.id))) {
+      try {
+        await persistProfiles(
+          (stored) => stored.filter((profile) => !targetIds.has(profile.id)),
+          message,
+        );
+      } catch (error) {
+        return String(error);
+      }
+    } else {
+      appendLog("INFO", message);
     }
+    setProfiles((current) => current.filter((profile) => !targetIds.has(profile.id)));
+    setSelectedIds((current) => current.filter((id) => !targetIds.has(id)));
     if (selectedConnectionId && targetIds.has(selectedConnectionId)) {
       setSelectedConnectionId(null);
     }
-    await persistProfiles(nextProfiles, text.messages.deletedProfiles(targets.length));
-    if (nextSelectedProfile) {
-      void refreshKnownHostsStatus(nextSelectedProfile);
+    if (unsavedNewId.current && targetIds.has(unsavedNewId.current)) {
+      unsavedNewId.current = null;
     }
+    if (targetIds.has(latestDraft.current.id)) {
+      const nextSelectedProfile = profilesOnDisk.current[0] ?? null;
+      setSelectedProfileId(nextSelectedProfile?.id ?? "");
+      setDraftProfile(nextSelectedProfile ?? fallbackProfile);
+      setIsDirty(false);
+      setIsEditorOpen(false);
+      resetProxyState();
+      resetKnownHostsState();
+      if (nextSelectedProfile) {
+        void refreshKnownHostsStatus(nextSelectedProfile);
+      }
+    }
+    return null;
+  }
+
+  function resetProxyState() {
+    // A probe for a previous profile or endpoint must not validate the current draft.
+    proxyRequest.current += 1;
+    setProxyProbe(null);
+    setProxyDiscovery(null);
   }
 
   async function probeLocalProxy() {
+    const request = ++proxyRequest.current;
     setIsBusy(true);
     setIsProbingProxy(true);
     try {
       const result = await invoke<ProxyProbeResult>("probe_local_proxy", { profile: draftProfile });
+      if (request !== proxyRequest.current) return;
       setProxyProbe(result);
-      if (result.protocol && result.protocol !== draftProfile.localProxyProtocol) {
-        updateDraft("localProxyProtocol", result.protocol);
-      }
-      appendLog("INFO", displayBackendDetail(result.detail, text));
+      const verified = result.protocol && result.detail !== unverifiedProxyDetail;
+      appendLog(verified ? "INFO" : "WARN", displayBackendDetail(result.detail, text));
     } catch (error) {
+      if (request !== proxyRequest.current) return;
       const detail = text.messages.probeFailed(displayError(error, text));
       setProxyProbe({ reachable: false, protocol: null, detail });
       appendLog("ERROR", detail);
@@ -807,12 +992,14 @@ export function useAppController() {
   }
 
   function applyProxyCandidate(candidate: LocalProxyCandidate) {
-    setDraftProfile((current) => ({
-      ...current,
+    proxyRequest.current += 1;
+    setDraftProfile((current) => editProfile(current, {
       localProxyPort: candidate.port,
       localProxyProtocol: candidate.protocol,
+      allowUnverifiedProxy: false,
     }));
     setIsDirty(true);
+    setSaveError(null);
     setProxyProbe({
       reachable: true,
       protocol: candidate.protocol,
@@ -826,8 +1013,7 @@ export function useAppController() {
       return;
     }
 
-    setDraftProfile((current) => ({
-      ...current,
+    setDraftProfile((current) => editProfile(current, {
       sshHost: configHost.hostName?.trim() || configHost.alias,
       sshUser: configHost.user?.trim() || current.sshUser,
       sshPort: configHost.port ?? current.sshPort,
@@ -835,23 +1021,32 @@ export function useAppController() {
       privateKeyPath: configHost.identityFile?.trim() || current.privateKeyPath,
     }));
     setIsDirty(true);
+    setSaveError(null);
+    resetProxyState();
     resetKnownHostsState();
   }
 
   async function discoverLocalProxy() {
+    const request = ++proxyRequest.current;
     setIsBusy(true);
     setIsDiscoveringProxy(true);
     try {
       const result = await invoke<LocalProxyDiscoveryResult>("discover_local_proxies", {
         profile: draftProfile,
       });
+      if (request !== proxyRequest.current) return;
       setProxyDiscovery(result);
       appendLog("INFO", displayBackendDetail(result.detail, text));
       if (result.candidates[0]) {
         applyProxyCandidate(result.candidates[0]);
+      } else {
+        setProxyProbe({ reachable: false, protocol: null, detail: result.detail });
       }
     } catch (error) {
-      appendLog("ERROR", text.messages.discoverProxyFailed(displayError(error, text)));
+      if (request !== proxyRequest.current) return;
+      const detail = text.messages.discoverProxyFailed(displayError(error, text));
+      setProxyProbe({ reachable: false, protocol: null, detail });
+      appendLog("ERROR", detail);
     } finally {
       setIsBusy(false);
       setIsDiscoveringProxy(false);
@@ -866,7 +1061,7 @@ export function useAppController() {
     if (profile.rememberSshPassword) {
       try {
         const hasSavedPassword = await invoke<boolean>("has_saved_ssh_password", {
-          profileId: profile.id,
+          profile,
         });
         if (hasSavedPassword) {
           return undefined;
@@ -1031,7 +1226,13 @@ export function useAppController() {
     }
   }
 
+  function closeEditor() {
+    leaveRequest.current += 1;
+    setIsEditorOpen(false);
+  }
+
   function changeSection(section: SectionKey) {
+    leaveRequest.current += 1;
     setActiveSection(section);
     if (section === "logs" || section === "settings") {
       setIsEditorOpen(false);
@@ -1081,9 +1282,10 @@ export function useAppController() {
     }
   }
   return {
-    activeSection, appSettings, resolvedColorMode, profiles, selectedProfileId, selectedIds,
+    activeSection, appSettings, resolvedColorMode, profiles, profilesLoaded, isLoadingProfiles,
+    loadProfilesError, selectedProfileId, selectedIds,
     selectedConnection, selectedConnectionId, selectedConnectionStatus, isSelectedConnectionRunning,
-    draftProfile, isDirty, isSaving, isEditorOpen, editorTab, searchQuery, tunnelStatuses,
+    draftProfile, isDirty, isSaving, saveError, isEditorOpen, editorTab, searchQuery, tunnelStatuses,
     sshConfigHosts, knownHostsStatus, hostKeyScan, proxyProbe, proxyDiscovery, isBusy,
     isProbingProxy, isDiscoveringProxy,
     isScanningHostKey, isTrustingHostKey, isStartupSyncing, isExportingLogs, isPreviewingLogs,
@@ -1098,13 +1300,13 @@ export function useAppController() {
     pendingHostKeyReplace, pendingDiscardChange,
     isWorkspaceSection, showInlineLogs, canShowEditor, canShowConnectionDetails, isRightPanelOpen,
     hasVisibleSelection, hasSingleVisibleSelection, canReorderProfiles,
-    setEditorTab, setIsEditorOpen, setSearchQuery, setRuntimeLogMode, setLogProfileFilter,
+    setEditorTab, closeEditor, setSearchQuery, setRuntimeLogMode, setLogProfileFilter,
     setLogFromDateTime, setLogToDateTime,
     setPasswordValue, appendLog, changeSection, toggleStartOnBoot, updateAppSetting,
     updateDefaultProfileSetting, updateDefaultNumberSetting, updateDefaultNoProxy, createNewProfile,
-    startProfiles, stopProfiles, editSelectedProfile, copyProfile, deleteSelectedProfiles,
+    startProfiles, stopProfiles, editSelectedProfile, copyProfile, deleteProfiles,
     toggleSelectAll, toggleSelected, selectProfile, selectConnection, clearSelectedConnection,
-    reorderProfiles, moveProfile,
+    reorderProfiles, moveProfile, retryLoadProfiles,
     openProfileEditor, viewProfileLogs, statusClass, exportLogs, previewLogs, setLogPreview,
     openLastLogExportFolder, exportDiagnosticBundle, openLastDiagnosticBundleFolder,
     checkForUpdates, installAvailableUpdate,

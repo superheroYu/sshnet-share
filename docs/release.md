@@ -1,29 +1,35 @@
 # SSHNet Share Release Guide
 
-Date: 2026-05-20
+Date: 2026-12-23
 
-This document describes the planned `0.1.0` GitHub Release flow. Prefer building and testing `v0.1.0-rc.0` first, then publish `v0.1.0` after smoke testing the release-candidate artifacts.
+This guide covers the Windows release `0.1.5`. The previous public release is `0.1.4`.
+
+## Versioning
+
+Use `-dev.N` for internal builds and `-rc.N` for candidates. The public patch version advances when a stable release is ready. Leave active shares running until a maintenance window before you replace an installed version.
 
 ## Release Shape
 
-- Version: `0.1.0`
-- Channel: GitHub Release
-- License: PolyForm Noncommercial License 1.0.0
-- Windows package: NSIS `.exe`
-- Updater: Tauri v2 updater with signed updater artifacts
-- Code signing: deferred for early test builds
-- Release workflow: `.github/workflows/release.yml`, triggered by tags matching `v*`
+- Stable tag `v0.1.5` after separate approval
+- Candidate tags such as `v0.1.6-rc.1`, published as prereleases
+- Windows x64 NSIS installer
+- Tauri v2 updater with signed release artifacts
+- PolyForm Noncommercial License 1.0.0
+- GitHub Actions workflow [release.yml](../.github/workflows/release.yml)
 
 ## Version Files
 
-Keep these in sync before tagging:
+Set the full semantic version without a leading `v` in the following locations.
 
-- `package.json`
-- `src-tauri/Cargo.toml`
-- `src-tauri/tauri.conf.json`
-- `src/lib/appInfo.ts`
+| File | Field |
+| --- | --- |
+| `package.json` | `version` |
+| `package-lock.json` | Root version and the root package entry |
+| `src-tauri/Cargo.toml` | Application package version |
+| `src-tauri/Cargo.lock` | Version of the `sshnet-share` package |
+| `src-tauri/tauri.conf.json` | `version` |
 
-Current expected value: `0.1.0`.
+The Help panel reads the package version through [appInfo.ts](../src/lib/appInfo.ts). Playwright compares the manifests, lockfiles and displayed version. Check the Windows product version string because a numeric file version alone cannot distinguish the candidate from a stable build.
 
 ## Updater Configuration
 
@@ -49,7 +55,7 @@ npm run tauri -- signer generate --write-keys "$env:USERPROFILE\.tauri\sshnet-sh
 Store the private key content in GitHub Secrets:
 
 - `TAURI_SIGNING_PRIVATE_KEY`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key was generated with a password
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The workflow stops if it is empty, so the release key must have a password.
 
 For local updater artifact builds, load the private key into the environment:
 
@@ -64,28 +70,29 @@ Remove-Item Env:\TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 ## GitHub Actions Release Workflow
 
-Tag `v*` triggers `.github/workflows/release.yml`.
+Only `vX.Y.Z` and `vX.Y.Z-rc.N` tags trigger `.github/workflows/release.yml`. Internal `-dev.N` tags do not start a release.
 
 The workflow runs on `windows-latest` and performs:
 
 1. Checkout.
-2. Node setup.
-3. Rust `1.95.0` setup with clippy.
-4. `npm ci`.
-5. Release guard for endpoint placeholders and updater signing key secret.
-6. Playwright Chromium install.
-7. `npm run build`.
-8. `cargo test --locked`.
-9. `cargo clippy --all-targets --locked -- -D warnings`.
-10. `npm run test:e2e`.
-11. Tauri NSIS build through `tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4`.
-12. Upload installer, updater artifacts, and `latest.json` to a draft GitHub Release.
+2. Check that the tag is a stable or candidate version and equals every version field listed under [Version Files](#version-files).
+3. Node setup.
+4. Rust `1.95.0` setup with clippy.
+5. `npm ci`.
+6. Release guard for endpoint placeholders, the updater signing key and its password.
+7. Playwright Chromium install.
+8. `npm run build`.
+9. `cargo test --locked`.
+10. `cargo clippy --all-targets --locked -- -D warnings`.
+11. `npm run test:e2e`.
+12. Tauri NSIS build through `tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4`.
+13. Upload installer, updater artifacts, and `latest.json` to a draft GitHub Release.
 
-The generated release is a draft. Inspect artifacts before publishing.
+The workflow creates a draft. A tag containing `-rc.` is also marked as a prerelease. If a release for the tag already exists, the action reuses it and keeps its current flags, so check them before publishing. Inspect the assets before publishing. Keep candidates off the stable Latest channel.
 
 ## Unsigned Windows Builds
 
-Early `0.1.0` builds are not Windows code-signed.
+These early builds lack Windows code signing.
 
 Release notes must clearly say:
 
@@ -101,52 +108,19 @@ Do not imply that updater signing is the same as Windows code signing. The updat
 - Commercial use requires separate authorization from superheroYu through GitHub Issues.
 - `SECURITY.md` is the current reporting policy. Do not request secrets, raw diagnostic bundles, or unredacted host/user details in public issues.
 
-## Public Repository History
-
-Before making the repository public, decide whether GitHub should contain the full local development history.
-
-If the public repository should start from a clean source snapshot, publish from an orphan branch or a clean exported directory instead of pushing the private development branch directly. Confirm the public branch history contains only intended commits before switching the GitHub repository from private to public.
-
 ## Release Checklist
 
-1. Confirm version is `0.1.0` in all version files.
-2. Confirm the updater endpoint points to `superheroYu/sshnet-share`.
-3. Confirm GitHub Secrets are configured.
-4. Run local regression:
+1. Confirm that the version is the one to release and that the updater endpoint still points to the public repository.
+2. Run the [verification commands](stability-0.1.5.md#verification). Review the [local package guide](package-build.md) and [smoke checklist](smoke-test.md).
+3. Confirm that the source and release notes have been reviewed and that the repository contains no signing secrets.
+4. Only after approval to publish, tag the reviewed commit.
 
 ```powershell
-npm run build
-npm run test:e2e
-& $env:USERPROFILE\.cargo\bin\cargo.exe test --locked
-& $env:USERPROFILE\.cargo\bin\cargo.exe clippy --all-targets --locked -- -D warnings
-git diff --check
+git tag -a v0.1.5 -m "SSHNet Share v0.1.5"
+git push origin refs/tags/v0.1.5
 ```
 
-5. Confirm the release repository placeholder guard returns no matches.
-6. Run `docs/smoke-test.md`.
-7. Create and push the release-candidate tag:
-
-```powershell
-git tag v0.1.0-rc.0
-git push origin v0.1.0-rc.0
-```
-
-8. Wait for the Release workflow.
-9. Inspect draft release assets:
-   - NSIS installer `.exe`
-   - updater signature files
-   - `latest.json`
-10. Keep the `v0.1.0-rc.0` GitHub Release as a draft while inspecting artifacts. If external testers need access, publish it as a pre-release and clearly mark it as a release candidate.
-11. Install the release-candidate build and run `docs/smoke-test.md`.
-12. Confirm the tagged source archive and repository contain `LICENSE`, `README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `SECURITY.md`, and `assets/screenshots/`.
-13. Confirm release notes include unsigned Windows warning and manual diagnostics/no auto-upload language.
-14. If the release candidate is good, create and push the final release tag:
-
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-15. Wait for the final Release workflow.
-16. Inspect the final draft release assets.
-17. Publish the final draft release.
+5. Inspect the draft installer, updater signature and `latest.json`. Check that the metadata refers to the same version and file, and verify the signature with the committed public key. Keep a candidate marked as a prerelease.
+6. Test installation on an isolated Windows machine, including the [upgrade from `0.1.4`](stability-0.1.5.md#upgrade-notes-for-014). Keep the production client closed on that machine.
+7. For the promotion of a candidate, first change all version fields to the stable version, update the changelog and repeat verification. Tag the reviewed stable commit only after approval. Build fresh artifacts from that commit.
+8. Verify the stable draft and publish it as Latest. Check the public updater endpoint and the installation path from the previous stable release.
