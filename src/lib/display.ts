@@ -10,6 +10,10 @@ const englishValidation = localeText["en-US"].messages.validation;
 // Complete backend messages without variable parts.
 const backendTexts = new Map<string, string>([
   // App events
+  ["SSH config 已变化", "SSH Config Changed"],
+  ["所选主机已不在 SSH config 中，当前配置未更改。", "The selected host is no longer in the SSH config. The profile was not changed."],
+  ["SSH config 无法读取", "SSH Config Not Readable"],
+  ["已填入上次读取到的主机信息，可能不是最新内容。", "The host details from the last successful read were filled in. They may be out of date."],
   ["诊断包已导出", "Diagnostic bundle exported"],
   ["诊断包已保存到本地，不会自动上传。", "The diagnostic bundle was saved on this computer. It is not uploaded automatically."],
   ["诊断包导出失败", "Diagnostic bundle export failed"],
@@ -360,6 +364,11 @@ export function displayReconnectDetail(detail: string, text: LocaleText) {
         : detail,
     };
   }
+}
+
+// Brackets keep an IPv6 address apart from the port that follows it.
+export function displayHost(host: string) {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
 export function displayBackendDetail(detail: string, text: LocaleText): string {

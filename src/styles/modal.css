@@ -87,7 +87,7 @@
 .dialog-actions .danger-button:not(:disabled):hover {
   color: var(--color-danger);
   border-color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger-soft) 72%, var(--color-danger) 28%);
+  background: color-mix(in srgb, var(--color-danger-soft) 92%, var(--color-danger) 8%);
 }
 
 .dialog-actions .danger-button:not(:disabled):active {

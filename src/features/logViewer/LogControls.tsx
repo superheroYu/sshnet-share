@@ -1,4 +1,4 @@
-import { Download, Eye, FolderOpen } from "lucide-react";
+import { Download, Eraser, Eye, FolderOpen } from "lucide-react";
 import type {
   LogExportResult,
   LogLevelFilter,
@@ -72,6 +72,8 @@ export function LogControls({
           className={logLevelFilter.includes(level) ? "active" : ""}
           type="button"
           key={level}
+          data-level={level.toLowerCase()}
+          aria-pressed={logLevelFilter.includes(level)}
           onClick={() => onToggleLogLevel(level)}
         >
           {level}
@@ -82,16 +84,22 @@ export function LogControls({
 
   const exportActions = (
     <>
-      <button type="button" onClick={onExportLogs} disabled={isExportingLogs}>
+      <button type="button" onClick={onExportLogs} disabled={isExportingLogs} title={isCompact ? text.logs.export : undefined}>
         <Download size={14} />
-        {isExportingLogs ? text.logs.exporting : text.logs.export}
+        <span className="button-label">{isExportingLogs ? text.logs.exporting : text.logs.export}</span>
       </button>
-      <button type="button" onClick={onOpenLastLogExportFolder} disabled={!lastLogExport}>
+      <button
+        type="button"
+        onClick={onOpenLastLogExportFolder}
+        disabled={!lastLogExport}
+        title={isCompact ? text.logs.openExportFolder : undefined}
+      >
         <FolderOpen size={14} />
-        {text.logs.openExportFolder}
+        <span className="button-label">{text.logs.openExportFolder}</span>
       </button>
-      <button type="button" onClick={onClearLogs}>
-        {text.logs.clear}
+      <button type="button" onClick={onClearLogs} title={isCompact ? text.logs.clear : undefined}>
+        <Eraser size={14} />
+        <span className="button-label">{text.logs.clear}</span>
       </button>
     </>
   );
@@ -117,24 +125,6 @@ export function LogControls({
           {profileSelect}
         </div>
         {levelFilter}
-        <div className="log-date-range">
-          <label className="log-date-filter">
-            <span>{text.logs.fromDate}</span>
-            <input
-              type="datetime-local"
-              value={logFromDateTime}
-              onChange={(event) => onSetLogFromDateTime(event.currentTarget.value)}
-            />
-          </label>
-          <label className="log-date-filter">
-            <span>{text.logs.toDate}</span>
-            <input
-              type="datetime-local"
-              value={logToDateTime}
-              onChange={(event) => onSetLogToDateTime(event.currentTarget.value)}
-            />
-          </label>
-        </div>
       </div>
       <div className="log-action-group">
         <button type="button" onClick={onPreviewLogs} disabled={isPreviewingLogs}>
@@ -142,6 +132,24 @@ export function LogControls({
           {isPreviewingLogs ? text.logs.previewing : text.logs.preview}
         </button>
         {exportActions}
+      </div>
+      <div className="log-date-range">
+        <label className="log-date-filter">
+          <span>{text.logs.fromDate}</span>
+          <input
+            type="datetime-local"
+            value={logFromDateTime}
+            onChange={(event) => onSetLogFromDateTime(event.currentTarget.value)}
+          />
+        </label>
+        <label className="log-date-filter">
+          <span>{text.logs.toDate}</span>
+          <input
+            type="datetime-local"
+            value={logToDateTime}
+            onChange={(event) => onSetLogToDateTime(event.currentTarget.value)}
+          />
+        </label>
       </div>
     </div>
   );

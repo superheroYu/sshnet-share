@@ -102,7 +102,7 @@ export function LogPage(props: LogPageProps) {
               </span>
               <span className="log-message">{line.body}</span>
               {line.profileLabel ? (
-                <span className="log-profile">{line.profileLabel}</span>
+                <span className="log-profile" title={line.profileLabel}>{line.profileLabel}</span>
               ) : (
                 <span className="log-profile" aria-hidden />
               )}

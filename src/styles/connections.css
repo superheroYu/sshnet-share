@@ -53,17 +53,18 @@
 
 .connection-details-grid > div {
   display: grid;
-  gap: 4px;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
 }
 
 .connection-details-grid dt {
   color: var(--color-text-tertiary);
-  font: var(--weight-semibold) var(--text-xs) / 1 var(--font-sans);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font: var(--weight-regular) var(--text-sm) / 1.5 var(--font-sans);
 }
 
 .connection-details-grid dd {
+  grid-column: 2;
   margin: 0;
   color: var(--color-text-primary);
   font-size: var(--text-sm);
@@ -110,7 +111,7 @@
 .connection-details-actions .danger-action:not(:disabled):hover {
   color: var(--color-danger);
   border-color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger-soft) 72%, var(--color-danger) 28%);
+  background: color-mix(in srgb, var(--color-danger-soft) 92%, var(--color-danger) 8%);
 }
 
 /* ============================================================
@@ -127,7 +128,7 @@
   text-align: center;
 }
 
-.connection-details-stopped svg {
+.connection-details-stopped > svg {
   width: 36px;
   height: 36px;
   opacity: 0.55;

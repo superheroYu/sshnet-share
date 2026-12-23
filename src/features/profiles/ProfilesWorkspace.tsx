@@ -26,6 +26,7 @@ import type { LanguageSetting, Profile, TunnelStatus } from "../../types/domain"
 import { isStoppableTunnelStatus } from "../../types/domain";
 import {
   displayError,
+  displayHost,
   displayProfileName,
   displayReconnectDetail,
   displayTunnelDetail,
@@ -249,47 +250,52 @@ export function ProfilesWorkspace({
                         <button
                           className="toolbar-button"
                           type="button"
+                          title={text.toolbar.start}
                           onClick={() => startProfiles()}
                           disabled={isBusy || !hasVisibleSelection || selectionStopping || invalidSelectedProfileNames.length > 0}
                         >
                           <Play size={16} />
-                          {text.toolbar.start}
+                          <span className="button-label">{text.toolbar.start}</span>
                         </button>
                         <button
                           className="toolbar-button"
                           type="button"
+                          title={text.toolbar.stop}
                           onClick={() => stopProfiles()}
                           disabled={isBusy || !hasVisibleSelection || selectionStopping}
                         >
                           <Square size={16} />
-                          {text.toolbar.stop}
+                          <span className="button-label">{text.toolbar.stop}</span>
                         </button>
                         <button
                           className="toolbar-button"
                           type="button"
+                          title={text.toolbar.edit}
                           onClick={editSelectedProfile}
                           disabled={!hasSingleVisibleSelection}
                         >
                           <Pencil size={16} />
-                          {text.toolbar.edit}
+                          <span className="button-label">{text.toolbar.edit}</span>
                         </button>
                         <button
                           className="toolbar-button"
                           type="button"
+                          title={text.toolbar.copy}
                           onClick={copyProfile}
                           disabled={!hasSingleVisibleSelection}
                         >
                           <Copy size={16} />
-                          {text.toolbar.copy}
+                          <span className="button-label">{text.toolbar.copy}</span>
                         </button>
                         <button
                           className="toolbar-button"
                           type="button"
+                          title={text.toolbar.delete}
                           onClick={deleteSelectedProfiles}
                           disabled={isBusy || !hasVisibleSelection || selectionStopping}
                         >
                           <Trash2 size={16} />
-                          {text.toolbar.delete}
+                          <span className="button-label">{text.toolbar.delete}</span>
                         </button>
                       </div>
                     )}
@@ -454,6 +460,18 @@ export function ProfilesWorkspace({
                       const detail = retry?.title ?? displayTunnelDetail(status, text);
                       const lastConnectedAt = status?.lastConnectedAt ?? profile.lastConnectedAt;
                       const profileDisplayName = displayProfileName(profile.name, text);
+                      const sshHost = displayHost(endpoint.sshHost);
+                      const connectionKind = `SSH · ${endpoint.localProxyProtocol.toUpperCase()}${
+                        mode ? ` · ${text.tunnelMode[mode]}` : ""
+                      }`;
+                      // Narrow windows shorten the name and leave out the last connection.
+                      const nameTitle = [
+                        profileDisplayName,
+                        connectionKind,
+                        !isConnectionsView && lastConnectedAt
+                          ? `${text.table.lastConnection} ${formatLastConnection(lastConnectedAt, language)}`
+                          : "",
+                      ].filter(Boolean).join("\n");
                       const isFocused = isConnectionsView
                         ? selectedConnectionId === profile.id
                         : selectedProfileId === profile.id;
@@ -575,12 +593,9 @@ export function ProfilesWorkspace({
                               aria-label={text.table.selectProfile(profileDisplayName)}
                             />
                           ) : null}
-                          <div className="name-cell">
+                          <div className="name-cell" title={nameTitle}>
                             <strong>{profileDisplayName}</strong>
-                            <span>
-                              SSH · {endpoint.localProxyProtocol.toUpperCase()}
-                              {mode && ` · ${text.tunnelMode[mode]}`}
-                            </span>
+                            <span>{connectionKind}</span>
                           </div>
                           <div className={`status-cell ${statusClass(profile)}`} title={detail}>
                             <span />
@@ -588,8 +603,8 @@ export function ProfilesWorkspace({
                             <small>{retry?.label ?? detail}</small>
                           </div>
                           <span>{endpoint.localProxyPort}</span>
-                          <span>
-                            {endpoint.sshHost}
+                          <span className="server-cell" title={`${sshHost}:${endpoint.sshPort}`}>
+                            <span>{sshHost}</span>
                             <small>{endpoint.sshPort}</small>
                           </span>
                           <span>{endpoint.remoteProxyPort}</span>

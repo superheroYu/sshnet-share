@@ -243,7 +243,7 @@ Reloading leaves existing sessions untouched. If the error persists, check the l
 
 ## Installation
 
-Download the [stable Windows installer](https://github.com/superheroYu/sshnet-share/releases/latest) from GitHub Releases. This source tree builds `0.1.5`. Before replacing `0.1.4`, read the [upgrade notes](docs/stability-0.1.5.md#upgrade-notes-for-014). The stable updater continues to follow the latest published release. See the [versioning and release guide](docs/release.md#versioning).
+Download the [stable Windows installer](https://github.com/superheroYu/sshnet-share/releases/latest) from GitHub Releases. This source tree builds `0.1.6-dev.1`. Before replacing `0.1.4`, read the [upgrade notes](docs/stability-0.1.5.md#upgrade-notes-for-014). The stable updater continues to follow the latest published release. See the [versioning and release guide](docs/release.md#versioning).
 
 > [!WARNING]
 > Early builds are not Windows code-signed. Windows may show **Unknown Publisher** or **SmartScreen** prompts. Only install builds downloaded from the project release page or another maintainer-confirmed channel.

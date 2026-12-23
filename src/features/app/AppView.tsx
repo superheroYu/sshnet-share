@@ -5,6 +5,8 @@ import {
   Activity,
   Archive,
   Bell,
+  ChevronDown,
+  ChevronUp,
   FolderOpen,
   Github,
   HelpCircle,
@@ -17,13 +19,17 @@ import {
   Plus,
   Settings,
   Terminal,
+  X,
 } from "lucide-react";
 import type { AppController } from "../../hooks/useAppController";
+import type { LocaleText } from "../../i18n/localeText";
+import { copyLogLines } from "../../lib/copyLogLines";
 import type { Profile } from "../../types/domain";
 import { APP_INFO } from "../../lib/appInfo";
 import {
   displayBackendDetail,
   displayError,
+  displayHost,
   displayProfileName,
   formatHostKeyFingerprint,
 } from "../../lib/display";
@@ -308,8 +314,15 @@ export function AppView({ controller }: { controller: AppController }) {
     void forgetSavedSshPassword(profile);
   }
 
+  // Without the profile list, tunnels can run that this window does not know about.
+  const tunnelSummary = profilesLoaded
+    ? summarizeTunnels(profiles, tunnelStatuses, text)
+    : [{ tone: "idle", label: text.window.profilesNotLoaded }];
+
   return (
     <main
+      onCopy={(event) => copyLogLines(event, renderedLogLines)}
+      lang={appSettings.language}
       className={`app-frame theme-${resolvedColorMode} ${
         isRightPanelOpen ? "with-editor" : "editor-closed"
       }`}
@@ -353,8 +366,12 @@ export function AppView({ controller }: { controller: AppController }) {
 
         <div className="window-tools" ref={windowToolsRef}>
           <span className="service-pill">
-            <span className="status-led" />
-            {text.window.serviceRunning}
+            {tunnelSummary.map(({ tone, label }) => (
+              <span className={`service-pill-part ${tone}`} key={tone}>
+                <span className="status-led" />
+                {label}
+              </span>
+            ))}
           </span>
           <button
             type="button"
@@ -714,21 +731,31 @@ export function AppView({ controller }: { controller: AppController }) {
                 <div className="log-dock-actions">
                   <button
                     type="button"
+                    title={runtimeLogMode === "expanded" ? text.logs.collapse : text.logs.expand}
                     onClick={() =>
                       setRuntimeLogMode(runtimeLogMode === "expanded" ? "dock" : "expanded")
                     }
                   >
-                    {runtimeLogMode === "expanded" ? text.logs.collapse : text.logs.expand}
+                    {runtimeLogMode === "expanded" ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                    <span className="button-label">
+                      {runtimeLogMode === "expanded" ? text.logs.collapse : text.logs.expand}
+                    </span>
                   </button>
-                  <button type="button" onClick={() => setRuntimeLogMode("hidden")}>
-                    {text.logs.hide}
+                  <button type="button" title={text.logs.hide} onClick={() => setRuntimeLogMode("hidden")}>
+                    <X size={14} />
+                    <span className="button-label">{text.logs.hide}</span>
                   </button>
                 </div>
               </div>
               <div className="log-lines">
                 {renderedLogLines.map((line) => (
                   <code className={`log-line level-${line.level.toLowerCase()}`} key={line.key}>
-                    {line.text}
+                    <span className="log-time">{line.timestamp}</span>
+                    <span className="log-level" data-level={line.level.toLowerCase()}>
+                      {line.level}
+                    </span>
+                    <span className="log-message">{line.body}</span>
+                    <span className="log-profile" title={line.profileLabel || undefined}>{line.profileLabel}</span>
                   </code>
                 ))}
               </div>
@@ -902,7 +929,7 @@ export function AppView({ controller }: { controller: AppController }) {
             <div>
               <h2 id="host-key-replace-dialog-title">
                 {text.editor.replaceHostKeyDialogTitle(
-                  pendingHostKeyReplace.scan.host,
+                  displayHost(pendingHostKeyReplace.scan.host),
                   pendingHostKeyReplace.scan.port,
                 )}
               </h2>
@@ -1064,6 +1091,27 @@ export function AppView({ controller }: { controller: AppController }) {
       </footer>
     </main>
   );
+}
+
+// Every state gets its own part, so a failure is not hidden behind tunnels that run.
+function summarizeTunnels(
+  profiles: Profile[],
+  statuses: AppController["tunnelStatuses"],
+  text: LocaleText,
+) {
+  const counts = { running: 0, pending: 0, stopping: 0, failed: 0 };
+  for (const { id } of profiles) {
+    const status = statuses[id]?.status;
+    if (status === "running" || status === "stopping" || status === "failed") counts[status] += 1;
+    else if (status && status !== "stopped") counts.pending += 1;
+  }
+  const parts = [
+    { tone: "running", count: counts.running, label: text.window.runningTunnels(counts.running) },
+    { tone: "pending", count: counts.pending, label: text.window.pendingTunnels(counts.pending) },
+    { tone: "stopping", count: counts.stopping, label: text.window.stoppingTunnels(counts.stopping) },
+    { tone: "failed", count: counts.failed, label: text.window.failedTunnels(counts.failed) },
+  ].filter(({ count }) => count > 0);
+  return parts.length ? parts : [{ tone: "idle", count: 0, label: text.window.noTunnels }];
 }
 
 function formatAppEventTime(timestampMs: number, language: string) {

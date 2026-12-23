@@ -25,10 +25,10 @@
    Runtime log dock
    ============================================================ */
 .log-dock-toolbar {
+  user-select: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: var(--space-3);
   min-height: 44px;
   padding: var(--space-2) var(--space-4);
@@ -49,21 +49,49 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: var(--space-1);
   flex: 0 0 auto;
-  min-width: 0;
 }
 
-.log-dock-actions button {
-  height: 30px;
-  padding: 0 var(--space-3);
+.log-dock-toolbar > strong {
+  flex: 0 0 auto;
+}
+
+/* Quiet buttons keep the dock on one line. */
+.log-dock .log-dock-actions button,
+.log-dock .compact-action-group button {
+  height: 28px;
+  padding: 0 var(--space-2);
+  color: var(--color-text-secondary);
+  border-color: transparent;
+  background: transparent;
+}
+
+.log-dock .log-dock-actions button:not(:disabled):hover,
+.log-dock .compact-action-group button:not(:disabled):hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-muted);
+}
+
+.log-dock .log-dock-actions button:disabled,
+.log-dock .compact-action-group button:disabled {
+  color: var(--color-text-disabled);
+}
+
+@container main-panel (width < 952px) {
+  .log-dock .log-dock-actions button,
+  .log-dock .compact-action-group button {
+    position: relative;
+    width: 28px;
+    padding: 0;
+  }
 }
 
 /* ============================================================
    Dedicated log page toolbar
    ============================================================ */
 .log-page-toolbar {
+  user-select: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
@@ -95,16 +123,17 @@
 .page-controls {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  gap: var(--space-3);
 }
 
+/* Filters and actions share the first line, the time range has its own. */
 .log-filter-group {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
-  flex: 1 1 auto;
+  gap: var(--space-3);
   min-width: 0;
 }
 
@@ -124,15 +153,15 @@
 .log-page-toolbar select {
   width: 100%;
   min-width: 0;
-  height: 36px;
+  height: 32px;
   color: var(--color-text-primary);
 }
 
 .log-date-range {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  flex: 1 1 320px;
+  gap: var(--space-2) var(--space-5);
+  flex: 1 1 100%;
   min-width: 0;
 }
 
@@ -140,10 +169,10 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  flex: 1 1 150px;
+  flex: 0 1 280px;
   min-width: 0;
-  color: var(--color-text-tertiary);
-  font: var(--weight-medium) var(--text-xs) / 1.1 var(--font-sans);
+  color: var(--color-text-secondary);
+  font: var(--weight-regular) var(--text-sm) / 1.1 var(--font-sans);
 }
 
 .log-date-filter span {
@@ -155,7 +184,7 @@
   flex: 1 1 auto;
   width: auto;
   min-width: 0;
-  height: 36px;
+  height: 32px;
   font-size: var(--text-sm);
 }
 
@@ -170,20 +199,19 @@
 }
 
 .log-action-group button {
-  height: 36px;
+  height: 32px;
 }
 
 .compact-controls {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
+  justify-content: space-between;
   gap: var(--space-2);
   min-width: 0;
 }
 
 .log-dock .compact-controls {
-  flex: 1 1 720px;
+  flex: 1 1 auto;
 }
 
 .compact-filter-group,
@@ -196,11 +224,12 @@
 }
 
 .compact-filter-group {
-  flex: 1 1 360px;
+  flex: 1 1 auto;
 }
 
 .compact-action-group {
   flex: 0 0 auto;
+  gap: var(--space-1);
 }
 
 .log-dock .compact-controls .level-filter {
@@ -208,19 +237,12 @@
 }
 
 .log-dock .compact-controls select {
-  flex: 1 1 180px;
-  min-width: 150px;
-  max-width: 360px;
-  height: 30px;
+  flex: 0 1 180px;
+  min-width: 110px;
+  height: 28px;
+  min-height: 28px;
+  font-size: var(--text-sm);
   color: var(--color-text-primary);
-}
-
-.log-dock .compact-controls button {
-  height: 30px;
-}
-
-.log-dock .compact-controls .level-filter button {
-  height: 26px;
 }
 
 @media (max-width: 760px) {
@@ -271,43 +293,57 @@
 .level-filter {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-canvas);
+  gap: var(--space-1);
 }
 
-.level-filter button {
-  height: 30px;
-  padding: 0 var(--space-3);
-  color: var(--color-text-secondary);
-  border: 0;
+.log-dock-toolbar .level-filter button,
+.log-page-toolbar .level-filter button {
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--color-text-tertiary);
+  border-color: transparent;
+  border-radius: var(--radius-full);
   background: transparent;
-  font: var(--weight-medium) var(--text-sm) / 1 var(--font-sans);
-  transition:
-    background var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  font: var(--weight-regular) var(--text-sm) / 1 var(--font-sans);
 }
 
-.level-filter button:hover {
+/* The dot carries the level color. A hollow dot is a hidden level. */
+.level-filter button::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.log-dock-toolbar .level-filter button.active,
+.log-page-toolbar .level-filter button.active {
   color: var(--color-text-primary);
   background: var(--color-bg-muted);
-  border: 0;
-  box-shadow: none;
-  transform: none;
 }
 
-.level-filter button.active {
-  color: var(--color-accent-on);
-  background: var(--color-accent);
-  border: 0;
-  box-shadow: var(--shadow-xs);
+.level-filter button.active::before {
+  border-color: var(--level-color);
+  background: var(--level-color);
 }
 
-.level-filter button.active:hover {
-  color: var(--color-accent-on);
-  background: var(--color-accent);
+.level-filter button[data-level="info"] {
+  --level-color: var(--color-accent);
+}
+
+.level-filter button[data-level="warn"] {
+  --level-color: var(--color-warning);
+}
+
+.level-filter button[data-level="error"] {
+  --level-color: var(--color-danger);
+}
+
+.log-dock-toolbar .level-filter button:not(:disabled):hover,
+.log-page-toolbar .level-filter button:not(:disabled):hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-emphasis);
 }
 
 .level-filter button:focus-visible {
@@ -432,100 +468,64 @@
   height: auto;
 }
 
-.log-page .log-line {
+.log-line {
   display: grid;
-  grid-template-columns: 80px 56px minmax(0, 1fr) auto;
+  grid-template-columns: 62px 48px minmax(0, 1fr) auto;
   gap: var(--space-3);
   align-items: baseline;
-  padding: var(--space-1) var(--space-5);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: 1.65;
+  padding: 3px var(--space-4);
   color: var(--color-text-primary);
-  transition: background var(--duration-fast) var(--ease-out);
+  font: var(--weight-regular) var(--text-sm) / 1.6 var(--font-mono);
 }
 
-.log-page .log-line:hover,
-.log-dock .log-line:hover {
+.log-page .log-line {
+  padding: 4px var(--space-5);
+}
+
+.log-line:hover {
   background: var(--color-bg-muted);
 }
 
-.log-page .log-time {
+.log-time {
   color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.log-page .log-level {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: fit-content;
-  height: 18px;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  font: var(--weight-semibold) 10px / 1 var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.log-page .log-level[data-level="error"] {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
-}
-
-.log-page .log-level[data-level="warn"] {
-  color: var(--color-warning);
-  background: var(--color-warning-soft);
-}
-
-.log-page .log-level[data-level="info"] {
-  color: var(--color-text-secondary);
-  background: var(--color-bg-emphasis);
-}
-
-.log-page .log-level[data-level="debug"] {
-  color: var(--color-info);
-  background: var(--color-info-soft);
-}
-
-.log-page .log-message {
-  color: var(--color-text-primary);
-  word-break: break-word;
-  white-space: pre-wrap;
-}
-
-.log-page .log-profile {
+.log-level {
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  white-space: nowrap;
+  font-weight: var(--weight-semibold);
 }
 
-.log-dock .log-lines code {
-  display: block;
-  padding: var(--space-1) var(--space-4);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  line-height: 1.65;
-  color: var(--color-text-primary);
-  word-break: break-word;
-  white-space: pre-wrap;
-}
-
-.log-line.level-info {
-  color: var(--color-text-primary);
-}
-
-.log-line.level-warn {
-  color: var(--color-warning);
-}
-
-.log-line.level-error {
+.log-level[data-level="error"] {
   color: var(--color-danger);
 }
 
-.log-line.level-debug {
+.log-level[data-level="warn"] {
+  color: var(--color-warning);
+}
+
+.log-level[data-level="debug"] {
   color: var(--color-info);
+}
+
+.log-message {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.log-line.level-error .log-message {
+  color: var(--color-danger);
+}
+
+.log-profile {
+  color: var(--color-text-tertiary);
+  max-width: 160px;
+  overflow: hidden;
+  font: var(--weight-regular) var(--text-xs) / 1.6 var(--font-sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ============================================================
@@ -577,10 +577,24 @@
 
 @media (max-width: 760px) {
   .log-page .log-line {
-    grid-template-columns: 72px 52px minmax(0, 1fr);
+    grid-template-columns: 62px 48px minmax(0, 1fr);
   }
 
   .log-page .log-profile {
     display: none;
+  }
+}
+
+@container main-panel (width < 720px) {
+  .log-dock-toolbar > strong svg {
+    display: none;
+  }
+
+  .log-dock .compact-controls select {
+    min-width: 88px;
+  }
+
+  .log-dock-toolbar .level-filter button {
+    padding: 0 var(--space-2);
   }
 }

@@ -1906,6 +1906,62 @@ Host home-host
     let _ = fs::remove_dir_all(home);
 }
 
+// The profile editor reads the file repeatedly and relies on fresh answers.
+#[test]
+fn parse_ssh_config_hosts_follows_edits_of_main_and_included_files() {
+    let home = temp_ssh_home("config-edits");
+    let config = home.join(".ssh").join("config");
+    let read = || {
+        parse_ssh_config_hosts_from_file(&config, &home)
+            .expect("edited config should parse")
+            .into_iter()
+            .map(|host| (host.alias, host.host_name.unwrap_or_default(), host.port))
+            .collect::<Vec<_>>()
+    };
+    let entry = |alias: &str, host_name: &str, port| (alias.into(), host_name.into(), port);
+    assert!(read().is_empty());
+
+    write_ssh_config_file(
+        &home,
+        "config",
+        "Include conf.d/*.conf\nHost prod\n  HostName old.example.com\n",
+    );
+    assert_eq!(read(), vec![entry("prod", "old.example.com", None)]);
+
+    // A new file that matches the pattern counts too.
+    let included = write_ssh_config_file(
+        &home,
+        "conf.d/lab.conf",
+        "Host lab\n  HostName lab.example.com\n  Port 2200\n",
+    );
+    write_ssh_config_file(
+        &home,
+        "config",
+        "Include conf.d/*.conf\nHost prod\n  HostName new.example.com\n",
+    );
+    assert_eq!(
+        read(),
+        vec![
+            entry("lab", "lab.example.com", Some(2200)),
+            entry("prod", "new.example.com", None),
+        ]
+    );
+
+    write_ssh_config_file(
+        &home,
+        "conf.d/lab.conf",
+        "Host lab\n  HostName moved.example.com\n  Port 2299\n",
+    );
+    assert_eq!(read()[0], entry("lab", "moved.example.com", Some(2299)));
+
+    fs::remove_file(included).expect("included config should be removed");
+    assert_eq!(read(), vec![entry("prod", "new.example.com", None)]);
+    fs::remove_file(&config).expect("config should be removed");
+    assert!(read().is_empty());
+
+    let _ = fs::remove_dir_all(home);
+}
+
 #[test]
 fn proxy_ports_from_text_finds_local_loopback_ports() {
     let ports = proxy_ports_from_text(

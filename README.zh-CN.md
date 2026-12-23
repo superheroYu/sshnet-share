@@ -243,7 +243,7 @@ Match User sshnet_user
 
 ## 安装
 
-Windows 稳定版安装包可从 [GitHub Releases](https://github.com/superheroYu/sshnet-share/releases/latest) 下载。当前源码构建的是 `0.1.5`，稳定版更新通道指向最近一次正式发布。替换 `0.1.4` 前请先阅读[升级说明](docs/stability-0.1.5.md#upgrade-notes-for-014)。版本对应关系见[发布指南](docs/release.md#versioning)。
+Windows 稳定版安装包可从 [GitHub Releases](https://github.com/superheroYu/sshnet-share/releases/latest) 下载。当前源码构建的是 `0.1.6-dev.1`，稳定版更新通道指向最近一次正式发布。替换 `0.1.4` 前请先阅读[升级说明](docs/stability-0.1.5.md#upgrade-notes-for-014)。版本对应关系见[发布指南](docs/release.md#versioning)。
 
 > [!WARNING]
 > 早期版本不会进行 Windows 代码签名。Windows 可能显示 **Unknown Publisher** 或 **SmartScreen** 提示。请只安装从项目 Release 页面或维护者确认渠道下载的版本。

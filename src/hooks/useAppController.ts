@@ -18,7 +18,6 @@ import type {
   ResolvedColorMode,
   RuntimeLogMode,
   SectionKey,
-  SshConfigHost,
   StartupPreferences,
   TunnelStatus,
 } from "../types/domain";
@@ -55,6 +54,7 @@ import { useAppEvents } from "./useAppEvents";
 import { useDiagnosticBundle } from "./useDiagnosticBundle";
 import { useAppUpdates } from "./useAppUpdates";
 import { useKnownHostsController } from "./useKnownHostsController";
+import { useSshConfigHosts } from "./useSshConfigHosts";
 import { useSshPasswordPrompt } from "./useSshPasswordPrompt";
 import { useTunnelStatuses } from "./useTunnelStatuses";
 
@@ -94,7 +94,6 @@ export function useAppController() {
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editorTab, setEditorTab] = useState<EditorTab>("general");
   const [searchQuery, setSearchQuery] = useState("");
-  const [sshConfigHosts, setSshConfigHosts] = useState<SshConfigHost[]>([]);
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
   const [proxyDiscovery, setProxyDiscovery] = useState<LocalProxyDiscoveryResult | null>(null);
   const proxyRequest = useRef(0);
@@ -329,15 +328,6 @@ export function useAppController() {
 
     void loadProfiles();
 
-    invoke<SshConfigHost[]>("list_ssh_config_hosts")
-      .then(setSshConfigHosts)
-      .catch((error) =>
-        appendLog(
-          "WARN",
-          textRef.current.messages.loadSshConfigHostsFailed(displayError(error, textRef.current)),
-        ),
-      );
-
     void refreshTunnelLogs();
     const timer = window.setInterval(() => void refreshTunnelLogs(), 3000);
     return () => window.clearInterval(timer);
@@ -429,6 +419,11 @@ export function useAppController() {
     activeSection === "profiles" &&
     !!selectedProfile &&
     (isDirty || visibleProfileIds.has(selectedProfile.id));
+  const { sshConfigHosts, chooseSshConfigHost } = useSshConfigHosts({
+    editedProfileId: canShowEditor ? draftProfile.id : null,
+    text,
+    appendLog,
+  });
   const canShowConnectionDetails =
     activeSection === "connections" && selectedConnection !== null;
   const isRightPanelOpen = canShowEditor || canShowConnectionDetails;
@@ -1007,18 +1002,28 @@ export function useAppController() {
     });
   }
 
-  function applySshConfigHost(alias: string) {
-    const configHost = sshConfigHosts.find((host) => host.alias === alias);
-    if (!configHost) {
+  async function applySshConfigHost(alias: string) {
+    const chosenFor = latestDraft.current;
+    const configHost = await chooseSshConfigHost(alias);
+    const current = latestDraft.current;
+    // A host typed during the read replaces the choice: the user, port and key of the
+    // entry belong to another server.
+    if (!configHost || current.id !== chosenFor.id || current.sshHost !== chosenFor.sshHost) {
       return;
     }
+    // Any other field typed during the read keeps its new value.
+    const unlessTyped = <K extends keyof Profile>(key: K, value: Profile[K]) =>
+      current[key] === chosenFor[key] ? value : current[key];
 
-    setDraftProfile((current) => editProfile(current, {
+    setDraftProfile(editProfile(current, {
       sshHost: configHost.hostName?.trim() || configHost.alias,
-      sshUser: configHost.user?.trim() || current.sshUser,
-      sshPort: configHost.port ?? current.sshPort,
-      authMethod: configHost.identityFile ? "key" : current.authMethod,
-      privateKeyPath: configHost.identityFile?.trim() || current.privateKeyPath,
+      sshUser: unlessTyped("sshUser", configHost.user?.trim() || current.sshUser),
+      sshPort: unlessTyped("sshPort", configHost.port ?? current.sshPort),
+      authMethod: unlessTyped("authMethod", configHost.identityFile ? "key" : current.authMethod),
+      privateKeyPath: unlessTyped(
+        "privateKeyPath",
+        configHost.identityFile?.trim() || current.privateKeyPath,
+      ),
     }));
     setIsDirty(true);
     setSaveError(null);

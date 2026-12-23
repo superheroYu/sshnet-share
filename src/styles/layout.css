@@ -3,14 +3,12 @@
    ============================================================ */
 .app-frame {
   display: grid;
-  grid-template-rows: 56px minmax(0, 1fr) 32px;
+  grid-template-rows: 56px minmax(0, 1fr) 30px;
   height: 100vh;
   min-height: 100vh;
   overflow: hidden;
   color: var(--color-text-primary);
-  background:
-    radial-gradient(circle at 15% -10%, rgba(34, 211, 238, 0.06), transparent 40%),
-    linear-gradient(180deg, #0d1115 0%, var(--color-bg-canvas) 100%);
+  background: var(--color-bg-canvas);
 }
 
 /* ============================================================
@@ -20,14 +18,13 @@
   position: relative;
   z-index: 40;
   display: grid;
-  grid-template-columns: 220px minmax(420px, 1fr) auto;
+  grid-template-columns: auto minmax(360px, 1fr) auto;
+  column-gap: var(--space-8);
   align-items: center;
   min-width: 0;
   padding: 0 var(--space-5);
   border-bottom: 1px solid var(--color-border-subtle);
-  background: rgba(13, 17, 21, 0.72);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  background: var(--color-bg-subtle);
 }
 
 .app-title {
@@ -62,7 +59,7 @@
   position: relative;
   min-width: 0;
   height: 100%;
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-4);
   color: var(--color-text-secondary);
   background: transparent;
   border: 0;
@@ -85,8 +82,8 @@
 .top-tabs button.active::after {
   content: "";
   position: absolute;
-  left: var(--space-5);
-  right: var(--space-5);
+  left: var(--space-4);
+  right: var(--space-4);
   bottom: -1px;
   height: 2px;
   border-radius: 2px 2px 0 0;
@@ -281,12 +278,14 @@
   align-items: center;
   gap: var(--space-2);
   height: 26px;
-  padding: 0 var(--space-3);
+  margin-right: var(--space-1);
+  padding: 0 var(--space-3) 0 10px;
   color: var(--color-text-secondary);
-  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-full);
-  background: var(--color-bg-subtle);
+  background: var(--color-bg-muted);
   font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .status-led {
@@ -318,8 +317,9 @@
 .main-panel {
   position: relative;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) 220px;
+  grid-template-rows: auto minmax(0, 1fr) 188px;
   gap: var(--space-4);
+  container: main-panel / inline-size;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -347,7 +347,6 @@
   justify-content: space-between;
   gap: var(--space-4);
   min-width: 0;
-  flex-wrap: wrap;
 }
 
 .action-row.connections-actions {
@@ -363,97 +362,71 @@
 }
 
 .primary-actions {
-  flex: 1 1 520px;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 
 .search-tools {
-  flex: 0 1 420px;
+  flex: 0 1 312px;
   justify-content: flex-end;
 }
 
 .primary-actions > button,
-.search-tools > * {
+.search-tools > .filter-shell {
   flex: 0 0 auto;
+}
+
+.search-tools > .search-box {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .connection-topology {
   display: flex;
   align-items: center;
-  flex: 1 1 560px;
-  min-width: 0;
+  flex: 0 0 auto;
+  gap: var(--space-3);
 }
 
 .topology-node {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: var(--space-2);
-  min-width: 150px;
-  height: 46px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--color-bg-elevated) 88%, transparent), var(--color-bg-muted));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-.topology-node-primary {
-  border-color: var(--color-accent-border);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--color-accent-soft) 70%, var(--color-bg-elevated)), var(--color-bg-muted));
+  height: 32px;
 }
 
 .topology-icon {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  color: var(--color-text-tertiary);
+}
+
+.topology-node-primary .topology-icon {
   color: var(--color-accent);
-  border: 1px solid var(--color-accent-border);
-  border-radius: var(--radius-full);
-  background: var(--color-accent-soft);
 }
 
 .topology-copy {
-  display: grid;
-  gap: 2px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
+  white-space: nowrap;
 }
 
 .topology-copy small {
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  line-height: 1;
-  white-space: nowrap;
+  color: var(--color-text-secondary);
+  font-size: var(--text-base);
 }
 
 .topology-copy strong {
   color: var(--color-text-primary);
-  font: var(--weight-semibold) var(--text-sm) / 1.1 var(--font-sans);
-  white-space: nowrap;
+  font: var(--weight-semibold) var(--text-base) / 1.2 var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 .topology-bridge {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 1 54px;
-  min-width: 22px;
+  flex: 0 0 28px;
   height: 1px;
-  background: linear-gradient(90deg, var(--color-accent-border), var(--color-accent), var(--color-accent-border));
-}
-
-@media (max-width: 1180px) {
-  .connection-topology {
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .topology-bridge {
-    display: none;
-  }
+  background: var(--color-border-strong);
 }
 
 /* Load errors can contain a long file path without any spaces. */
@@ -471,11 +444,10 @@
   min-width: 0;
   padding: 0 var(--space-5);
   color: var(--color-text-secondary);
-  background: rgba(13, 17, 21, 0.72);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: inset 0 1px 0 var(--color-border-subtle);
-  font-size: var(--text-sm);
+  background: var(--color-bg-subtle);
+  border-top: 1px solid var(--color-border-subtle);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
 }
 
 .statusbar span {
@@ -496,4 +468,46 @@
 
 .statusbar .error {
   color: var(--color-danger);
+}
+
+/* The pill counts the tunnels by state, so a failure is visible on every page. */
+.service-pill-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.service-pill-part + .service-pill-part {
+  margin-left: var(--space-2);
+}
+
+.service-pill .status-led {
+  box-shadow: none;
+}
+
+.service-pill-part.idle .status-led {
+  background: var(--color-text-tertiary);
+}
+
+.service-pill-part.pending .status-led,
+.service-pill-part.stopping .status-led {
+  background: var(--color-warning);
+}
+
+.service-pill-part.failed {
+  color: var(--color-danger);
+}
+
+.service-pill-part.failed .status-led {
+  background: var(--color-danger);
+}
+
+@container main-panel (width < 720px) {
+  .topology-icon {
+    display: none;
+  }
+
+  .topology-bridge {
+    flex-basis: 10px;
+  }
 }

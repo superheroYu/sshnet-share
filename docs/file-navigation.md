@@ -27,6 +27,7 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | `src/hooks/useAppUpdates.ts` | Startup silent update check, manual update check, user-confirmed download/install/relaunch, update events. |
 | `src/hooks/useKnownHostsController.ts` | Host Key scan, trust, replacement confirmation, request race guard. |
 | `src/hooks/useSshPasswordPrompt.ts` | SSH password dialog promise lifecycle. |
+| `src/hooks/useSshConfigHosts.ts` | Hosts from the SSH config: reload on file changes, on focus and when a host is chosen. |
 | `src/types/domain.ts` | Shared TypeScript DTOs. |
 | `src/i18n/localeText.ts` | Chinese/English UI text and `LocaleText` type. |
 
@@ -50,6 +51,7 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | `src/lib/profile.ts` | Profile factory, fallback profile, validation, initial environment checks. |
 | `src/lib/display.ts` | Backend detail translation, error display, profile names, Host Key fingerprint formatting. |
 | `src/lib/sshPreview.ts` | SSH command preview and remote server command generation. |
+| `src/lib/copyLogLines.ts` | Copies a selection over several log columns as whole log lines. |
 
 ## Styles
 

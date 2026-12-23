@@ -215,7 +215,7 @@ pub(super) fn merge_profile_server_fields(profiles: &mut [Profile], previous_pro
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(super) fn list_ssh_config_hosts(app: AppHandle) -> Result<Vec<SshConfigHost>, String> {
     let path = user_ssh_config_path(&app)?;
     if !path.exists() {

@@ -295,7 +295,7 @@ export function SettingsPage({
               onChange={(event) => onUpdateDefaultNumberSetting("reconnectIntervalSeconds", event)}
             />
           </label>
-          <div className="settings-toggle-row wide-field compact-toggle-row">
+          <div className="settings-toggle-row wide-field">
             <div>
               <strong>{text.settings.defaultReconnectEnabled}</strong>
               <span>{text.editor.reconnectEnabledHint}</span>

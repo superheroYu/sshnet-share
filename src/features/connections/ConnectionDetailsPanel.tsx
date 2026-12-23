@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { LocaleText } from "../../i18n/localeText";
 import type { Profile, TunnelStatus } from "../../types/domain";
-import { displayProfileName, formatConnectionDuration, tunnelStatusLabel } from "../../lib/display";
+import { displayHost, displayProfileName, formatConnectionDuration, tunnelStatusLabel } from "../../lib/display";
 import { canCopySshCommand } from "../../lib/sshPreview";
 import { endpointChanged, runningEndpoint } from "../../lib/profile";
 
@@ -158,7 +158,7 @@ export function ConnectionDetailsPanel({
               <dt>{text.connectionDetails.sshServer}</dt>
               <dd>
                 <code>
-                  {endpoint.sshUser}@{endpoint.sshHost}:{endpoint.sshPort}
+                  {endpoint.sshUser}@{displayHost(endpoint.sshHost)}:{endpoint.sshPort}
                 </code>
               </dd>
             </div>

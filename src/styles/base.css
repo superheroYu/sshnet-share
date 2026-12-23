@@ -3,30 +3,31 @@
    ============================================================ */
 :root {
   /* —— Surfaces (从下往上 4 级) —— */
-  --color-bg-canvas:      #0a0d10;
-  --color-bg-subtle:      #11151a;
-  --color-bg-muted:       #171c22;
-  --color-bg-emphasis:    #1d2329;
-  --color-bg-elevated:    #111820;
+  --color-bg-canvas:      #0c1014;
+  --color-bg-subtle:      #13181d;
+  --color-bg-muted:       #1a2027;
+  --color-bg-emphasis:    #242b33;
+  --color-bg-elevated:    #181e24;
+  --color-segment-active: #333c46;
 
   /* —— Borders (3 档) —— */
-  --color-border-subtle:  rgba(255, 255, 255, 0.06);
-  --color-border-default: rgba(255, 255, 255, 0.10);
-  --color-border-strong:  rgba(255, 255, 255, 0.16);
+  --color-border-subtle:  rgba(255, 255, 255, 0.07);
+  --color-border-default: rgba(255, 255, 255, 0.13);
+  --color-border-strong:  rgba(255, 255, 255, 0.22);
 
   /* —— Text (4 档) —— */
-  --color-text-primary:   #e6edf3;
-  --color-text-secondary: #a8b3bd;
-  --color-text-tertiary:  #6b7681;
-  --color-text-disabled:  #454d54;
+  --color-text-primary:   #e8edf1;
+  --color-text-secondary: #b3bdc6;
+  --color-text-tertiary:  #8b97a2;
+  --color-text-disabled:  #56616b;
 
   /* —— Brand accent (青) —— */
-  --color-accent:         #22d3ee;
-  --color-accent-hover:   #67e8f9;
-  --color-accent-active:  #0891b2;
-  --color-accent-soft:    rgba(34, 211, 238, 0.12);
-  --color-accent-border:  rgba(34, 211, 238, 0.40);
-  --color-accent-on:      #051416;   /* foreground when accent is bg */
+  --color-accent:         #2cc3d8;
+  --color-accent-hover:   #5bd6e6;
+  --color-accent-active:  #1ba3b7;
+  --color-accent-soft:    rgba(44, 195, 216, 0.12);
+  --color-accent-border:  rgba(44, 195, 216, 0.38);
+  --color-accent-on:      #04181c;   /* foreground when accent is bg */
 
   /* —— Semantic —— */
   --color-success:        #10b981;
@@ -35,9 +36,9 @@
   --color-warning:        #f59e0b;
   --color-warning-soft:   rgba(245, 158, 11, 0.12);
   --color-warning-border: rgba(245, 158, 11, 0.30);
-  --color-danger:         #ef4444;
-  --color-danger-soft:    rgba(239, 68, 68, 0.12);
-  --color-danger-border:  rgba(239, 68, 68, 0.30);
+  --color-danger:         #f87171;
+  --color-danger-soft:    rgba(248, 113, 113, 0.12);
+  --color-danger-border:  rgba(248, 113, 113, 0.30);
   --color-info:           #6366f1;
   --color-info-soft:      rgba(99, 102, 241, 0.12);
 
@@ -51,7 +52,7 @@
     system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono:
     "JetBrains Mono", "Cascadia Mono", "SF Mono",
-    Consolas, "Liberation Mono", monospace;
+    Consolas, "Liberation Mono", "Microsoft YaHei UI", "Microsoft YaHei", monospace;
 
   --text-xs:   11px;
   --text-sm:   12px;
@@ -62,7 +63,7 @@
   --text-2xl:  22px;
 
   --weight-regular:  400;
-  --weight-medium:   500;
+  --weight-medium:   450;
   --weight-semibold: 600;
   --weight-bold:     700;
 
@@ -79,8 +80,8 @@
 
   /* —— Radius —— */
   --radius-sm:   4px;
-  --radius-md:   6px;
-  --radius-lg:   8px;
+  --radius-md:   7px;
+  --radius-lg:   10px;
   --radius-xl:   12px;
   --radius-full: 999px;
 
@@ -133,7 +134,7 @@
 body {
   margin: 0;
   min-width: 1040px;
-  min-height: 720px;
+  min-height: 100vh;
   background: var(--color-bg-canvas);
   color: var(--color-text-primary);
   overflow: hidden;
@@ -164,6 +165,7 @@ textarea {
   min-height: 32px;
   padding: 0 var(--space-3);
   color: var(--color-text-primary);
+  font-weight: var(--weight-regular);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-bg-subtle);

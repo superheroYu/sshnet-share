@@ -26,6 +26,7 @@ import {
 import {
   displayBackendDetail,
   displayError,
+  displayHost,
   displayKnownHostsDetail,
   formatHostKeyFingerprint,
   knownHostsStatusLabel,
@@ -268,7 +269,7 @@ export function EditorPanel({
                       </button>
                     </div>
     
-                    <p className={`inline-status ${unverifiedProbe ? "proxy-trust-notice" : proxyProbe?.protocol ? "ready" : ""}`} role="status">
+                    <p className={`inline-status ${unverifiedProbe ? "proxy-trust-notice" : proxyProbe?.protocol ? "ready" : proxyProbe ? "failed" : ""}`} role="status">
                       {proxyProbe
                         ? displayBackendDetail(proxyProbe.detail, text)
                         : text.editor.proxyHint(draftProfile.localProxyProtocol.toUpperCase(), draftProfile.localProxyPort)}
@@ -694,7 +695,7 @@ export function EditorPanel({
                   <p className="inline-status endpoint-change-notice" role="status">
                     {text.editor.runningEndpoint(
                       `${endpoint.localProxyProtocol.toUpperCase()} ${endpoint.localProxyHost}:${endpoint.localProxyPort} → ` +
-                      `${endpoint.sshUser}@${endpoint.sshHost}:${endpoint.sshPort} → ${endpoint.remoteBindHost}:${endpoint.remoteProxyPort}`,
+                      `${endpoint.sshUser}@${displayHost(endpoint.sshHost)}:${endpoint.sshPort} → ${endpoint.remoteBindHost}:${endpoint.remoteProxyPort}`,
                     )}
                     {endpoint.localProxyProtocol === "http" && (
                       <span>

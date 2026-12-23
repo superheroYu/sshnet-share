@@ -131,6 +131,11 @@ body:has(.floating-frame) {
   background: var(--color-text-tertiary);
 }
 
+.floating-item.stopped .floating-led {
+  border: 1.5px solid var(--color-text-tertiary);
+  background: transparent;
+}
+
 .floating-item.running .floating-led {
   background: var(--color-success);
   box-shadow: 0 0 0 3px var(--color-success-soft);

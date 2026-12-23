@@ -49,6 +49,15 @@ function backendEventTexts() {
     .map((text) => text.replace(/\{[^}]*\}/g, "3"));
 }
 
+test("translates recorded SSH config events after a switch to English", () => {
+  const { messages } = localeText["zh-CN"];
+  for (const key of [
+    "sshConfigHostGoneTitle", "sshConfigHostGone", "sshConfigStaleTitle", "sshConfigStale",
+  ] as const) {
+    expect(translate(messages[key])).toBe(english.messages[key]);
+  }
+});
+
 test("translates every app event of the backend into English", () => {
   const texts = backendEventTexts();
   // Known examples of each form, so that a broken extraction cannot pass.
