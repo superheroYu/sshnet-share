@@ -8,7 +8,7 @@
 
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg?logo=windows&logoColor=white)](#平台支持)
-[![Version: v0.1.5](https://img.shields.io/badge/version-v0.1.5-blue.svg)](docs/stability-0.1.5.md)
+[![Version: v0.1.6](https://img.shields.io/badge/version-v0.1.6-blue.svg)](docs/stability-0.1.6.md)
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131.svg?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=white)](https://react.dev)
@@ -27,7 +27,7 @@ SSHNet Share 是一个 Windows 桌面客户端，用受管理的 SSH 反向隧�
 <table>
   <tr>
     <td width="170"><b>当前源码版本</b></td>
-    <td><code>v0.1.5</code> &mdash; 稳定版 · <a href="docs/stability-0.1.5.md">发布检查</a></td>
+    <td><code>v0.1.6</code> &mdash; 稳定版 · <a href="docs/stability-0.1.6.md">发布检查</a></td>
   </tr>
   <tr>
     <td><b>仓库地址</b></td>
@@ -62,7 +62,7 @@ SSHNet Share 是一个 Windows 桌面客户端，用受管理的 SSH 反向隧�
 
 ## 平台支持
 
-SSHNet Share `v0.1.5` 桌面客户端**仅支持 Windows**。当前的安装包、更新器流程、凭据存储和 OpenSSH 行为检查都面向 Windows 桌面环境。
+SSHNet Share `v0.1.6` 桌面客户端**仅支持 Windows**。当前的安装包、更新器流程、凭据存储和 OpenSSH 行为检查都面向 Windows 桌面环境。
 
 ## 技术栈
 
@@ -169,6 +169,7 @@ sequenceDiagram
 **隧道管理**
 - 多配置、多端口 SSH 反向隧道管理。
 - 可为不同本地代理、远端端口、SSH 用户或 SSH 服务器建立独立配置。
+- 可从 `~/.ssh/config` 填入服务器信息，应用运行时会跟随文件变化更新主机列表。
 - 自动重连，并支持手动停止后取消重连。
 - 活动连接页面，展示每条隧道的运行详情。
 
@@ -243,7 +244,7 @@ Match User sshnet_user
 
 ## 安装
 
-Windows 稳定版安装包可从 [GitHub Releases](https://github.com/superheroYu/sshnet-share/releases/latest) 下载。当前源码构建的是 `0.1.6-dev.1`，稳定版更新通道指向最近一次正式发布。替换 `0.1.4` 前请先阅读[升级说明](docs/stability-0.1.5.md#upgrade-notes-for-014)。版本对应关系见[发布指南](docs/release.md#versioning)。
+Windows 稳定版安装包可从 [GitHub Releases](https://github.com/superheroYu/sshnet-share/releases/latest) 下载。当前源码构建的是 `0.1.6`，稳定版更新通道指向最近一次正式发布。替换 `0.1.5` 前请先阅读[升级说明](docs/stability-0.1.6.md#upgrade-notes-for-015)。从 `0.1.4` 升级时，请先看[上一版的说明](docs/stability-0.1.5.md#upgrade-notes-for-014)。版本对应关系见[发布指南](docs/release.md#versioning)。
 
 > [!WARNING]
 > 早期版本不会进行 Windows 代码签名。Windows 可能显示 **Unknown Publisher** 或 **SmartScreen** 提示。请只安装从项目 Release 页面或维护者确认渠道下载的版本。
@@ -314,6 +315,7 @@ git diff --check
 | [`docs/auto-release.md`](docs/auto-release.md) | 自动释放与代理传输验证 |
 | [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | 0.1.4 稳定性复核 |
 | [`docs/stability-0.1.5.md`](docs/stability-0.1.5.md) | 0.1.5 升级说明、流量控制、代理安全、已知限制与验证（英文） |
+| [`docs/stability-0.1.6.md`](docs/stability-0.1.6.md) | 0.1.6 升级说明、SSH config、已知限制与验证（英文） |
 
 ---
 

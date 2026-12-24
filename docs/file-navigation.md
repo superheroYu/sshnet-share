@@ -114,6 +114,7 @@ This guide answers: "If I need to change a feature, which files should I inspect
 | `docs/auto-release.md` | Auto-release behavior, port ownership, and proxy data checks. |
 | `docs/stability-0.1.4.md` | Heartbeat, retry, and recovery tests for version 0.1.4. |
 | `docs/stability-0.1.5.md` | Upgrade notes, flow control, proxy safety, known limits and verification of version 0.1.5. |
+| `docs/stability-0.1.6.md` | Upgrade notes, SSH config, known limits and verification of version 0.1.6. |
 | `src-tauri/src/proxy_owner.rs` | Windows listener identity checks and the Standard mode loopback relay. |
 | `tests/run_stability.py` | Monitored Windows test runner for the serial review plan in `tests/regression/windows.txt`. |
 | `tests/regression/` | Loopback regression scripts and their [guide](../tests/regression/README.md). |

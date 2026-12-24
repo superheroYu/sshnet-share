@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 
-This guide covers the Windows release `0.1.5`. The previous public release is `0.1.4`.
+This guide covers the Windows release `0.1.6`. The previous public release is `0.1.5`.
 
 ## Versioning
 
@@ -10,8 +10,8 @@ Use `-dev.N` for internal builds and `-rc.N` for candidates. The public patch ve
 
 ## Release Shape
 
-- Stable tag `v0.1.5` after separate approval
-- Candidate tags such as `v0.1.6-rc.1`, published as prereleases
+- Stable tag `v0.1.6` after separate approval
+- Candidate tags such as `v0.1.7-rc.1`, published as prereleases
 - Windows x64 NSIS installer
 - Tauri v2 updater with signed release artifacts
 - PolyForm Noncommercial License 1.0.0
@@ -111,16 +111,16 @@ Do not imply that updater signing is the same as Windows code signing. The updat
 ## Release Checklist
 
 1. Confirm that the version is the one to release and that the updater endpoint still points to the public repository.
-2. Run the [verification commands](stability-0.1.5.md#verification). Review the [local package guide](package-build.md) and [smoke checklist](smoke-test.md).
+2. Run the [verification commands](stability-0.1.6.md#verification). Review the [local package guide](package-build.md) and [smoke checklist](smoke-test.md).
 3. Confirm that the source and release notes have been reviewed and that the repository contains no signing secrets.
 4. Only after approval to publish, tag the reviewed commit.
 
 ```powershell
-git tag -a v0.1.5 -m "SSHNet Share v0.1.5"
-git push origin refs/tags/v0.1.5
+git tag -a v0.1.6 -m "SSHNet Share v0.1.6"
+git push origin refs/tags/v0.1.6
 ```
 
 5. Inspect the draft installer, updater signature and `latest.json`. Check that the metadata refers to the same version and file, and verify the signature with the committed public key. Keep a candidate marked as a prerelease.
-6. Test installation on an isolated Windows machine, including the [upgrade from `0.1.4`](stability-0.1.5.md#upgrade-notes-for-014). Keep the production client closed on that machine.
+6. Test installation on an isolated Windows machine, including the [upgrade from `0.1.5`](stability-0.1.6.md#upgrade-notes-for-015). Keep the production client closed on that machine.
 7. For the promotion of a candidate, first change all version fields to the stable version, update the changelog and repeat verification. Tag the reviewed stable commit only after approval. Build fresh artifacts from that commit.
 8. Verify the stable draft and publish it as Latest. Check the public updater endpoint and the installation path from the previous stable release.

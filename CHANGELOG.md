@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 - 2026-12-24
+
+Installing ends all shares. Read the [upgrade notes](docs/stability-0.1.6.md#upgrade-notes-for-015) before you replace `0.1.5`. Changes since `0.1.5`:
 
 - Followed changes to `~/.ssh/config` and its included files while the profile editor is open. Choosing a host now fills in the values the file has at that moment, or the last ones read if the file cannot be read. Saved profiles are not changed.
 - Refreshed the look of the main window and raised the contrast of secondary text. The header now counts tunnels by state.
 - Kept the start and stop buttons, the search box and the log controls visible next to an open side panel, down to the smallest window size. When space is short, buttons show only their icons, and the table leaves out the mode and the last connection. Both stay in the tooltip of the profile name.
 - Copied a selection over several log columns as whole log lines, and put IPv6 hosts in brackets before a port.
+
+See the [release guide](docs/stability-0.1.6.md) for the known limits and the verification.
 
 ## 0.1.5 - 2026-12-23
 

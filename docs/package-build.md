@@ -6,7 +6,7 @@ This guide explains how to build the Windows NSIS installer for SSHNet Share loc
 
 ## Output Files
 
-The following paths use the default Cargo target directory. To isolate a build, set `CARGO_TARGET_DIR` before building and replace `src-tauri/target` with that directory. The [isolated checks](stability-0.1.5.md#verification) use a separate directory below `src-tauri/target`.
+The following paths use the default Cargo target directory. To isolate a build, set `CARGO_TARGET_DIR` before building and replace `src-tauri/target` with that directory. The [isolated checks](stability-0.1.6.md#verification) use a separate directory below `src-tauri/target`.
 
 The default NSIS output directory is
 
@@ -16,8 +16,8 @@ src-tauri/target/release/bundle/nsis/
 
 Release-like builds with updater signing enabled should produce:
 
-- `SSHNet Share_0.1.5_x64-setup.exe` - Windows NSIS installer.
-- `SSHNet Share_0.1.5_x64-setup.exe.sig` - Tauri updater signature for the installer.
+- `SSHNet Share_0.1.6_x64-setup.exe` - Windows NSIS installer.
+- `SSHNet Share_0.1.6_x64-setup.exe.sig` - Tauri updater signature for the installer.
 
 Install-only local smoke builds may produce only the `.exe`. The `.sig` is required for updater/release validation.
 
@@ -105,7 +105,7 @@ Remove-Item -LiteralPath $localConfig -Force
 Only run the installer on a separate test machine or during planned downtime. Leave it closed on a machine with active shares.
 
 ```powershell
-& (Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis\SSHNet Share_0.1.5_x64-setup.exe")
+& (Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis\SSHNet Share_0.1.6_x64-setup.exe")
 ```
 
 Smoke test at least:
@@ -121,7 +121,7 @@ Smoke test at least:
 
 ### Build Hangs After Installer Appears
 
-If `SSHNet Share_0.1.5_x64-setup.exe` appears but `.sig` does not during a release-like build, the build is usually waiting for the updater signing password.
+If `SSHNet Share_0.1.6_x64-setup.exe` appears but `.sig` does not during a release-like build, the build is usually waiting for the updater signing password.
 
 Set:
 
@@ -154,8 +154,8 @@ Stop-Process -Id <process id> -Force
 Remove old local artifacts before rebuilding:
 
 ```powershell
-Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.5_x64-setup.exe" -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.5_x64-setup.exe.sig" -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.6_x64-setup.exe" -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "src-tauri\target\release\bundle\nsis\SSHNet Share_0.1.6_x64-setup.exe.sig" -Force -ErrorAction SilentlyContinue
 ```
 
 Then rerun the build command.

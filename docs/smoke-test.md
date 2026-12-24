@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 
-This checklist covers `0.1.5`. Use the [isolated checks](stability-0.1.5.md#verification) on any machine with live tunnels. Reserve installation, restart and manual checks for a separate test environment.
+This checklist covers `0.1.6`. Use the [isolated checks](stability-0.1.6.md#verification) on any machine with live tunnels. Reserve installation, restart and manual checks for a separate test environment.
 
 It intentionally does not try to cover every Windows/OpenSSH/server combination or long-duration reconnect scenario. Those are post-release feedback items.
 
@@ -40,7 +40,7 @@ src-tauri/target/release/bundle/nsis/
 Expected artifact pattern:
 
 ```text
-SSHNet Share_0.1.5_x64-setup.exe
+SSHNet Share_0.1.6_x64-setup.exe
 ```
 
 ## Manual App Smoke
@@ -58,6 +58,15 @@ Use the current development machine and one reachable SSH server.
 9. Copy SSH command and server command from the details panel.
 10. Stop the tunnel from the details panel.
 11. Confirm status becomes stopped.
+
+## SSH Config Smoke
+
+Use a test account, or restore the file afterwards.
+
+1. Open a profile and keep the editor open.
+2. Change the `HostName` of a host in `~/.ssh/config`. Confirm the list shows the new value within a few seconds.
+3. Change the file again and choose the host at once. Confirm the editor shows the newest values.
+4. Close the editor without saving and confirm the profile is unchanged.
 
 ## Multi-Profile And Multi-Port Smoke
 
@@ -80,6 +89,8 @@ Use test profiles only.
 5. Confirm the silent start on boot option becomes available.
 6. Toggle silent start on boot and confirm the setting round-trips after app restart.
 7. Disable start on boot and confirm silent start on boot is disabled in the UI.
+8. Make the window as small as possible and open a profile. Confirm that every button, the search box and the log controls stay visible. Repeat this in English and Chinese, and with a Windows display scale of 125%, 150% and 200%.
+9. Open the status overlay and confirm that it is readable in both color modes.
 
 ## Password Auth Smoke
 

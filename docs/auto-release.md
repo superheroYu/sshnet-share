@@ -6,7 +6,7 @@ This guide explains how to verify proxy traffic, port ownership, and recovery af
 
 ## Verification Results
 
-See the [`0.1.5` release guide](stability-0.1.5.md) for the flow control settings, proxy checks and current verification.
+See the [`0.1.5` release guide](stability-0.1.5.md) for the flow control settings and proxy checks, and the [`0.1.6` release guide](stability-0.1.6.md#release-results) for the current verification.
 
 The [stability review of `0.1.4`](stability-0.1.4.md) covers the previous release. The table below shows measurements from before that release.
 

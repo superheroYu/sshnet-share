@@ -120,14 +120,14 @@ jobs:
           releaseBody: |
             What's new: https://github.com/superheroYu/sshnet-share/blob/${{ github.ref_name }}/CHANGELOG.md
 
-            Before upgrading from 0.1.4:
+            Before upgrading from 0.1.5:
 
             - Installing ends all shares. Only profiles with Auto reconnect return by themselves.
-            - The configured proxy is the only one used. Run Auto-detect proxy in the profile editor and save the result first.
-            - An HTTP proxy must reach the app on 127.0.0.1. A proxy that requires a sign-in is blocked by default.
-            - After a change of the host, port or user, enter the SSH password again. If you changed one of them in 0.1.4 and have not connected since, clear the saved password first.
+            - Profiles, settings and saved passwords keep working. No setting has to be changed.
 
-            Complete upgrade and rollback notes: https://github.com/superheroYu/sshnet-share/blob/${{ github.ref_name }}/docs/stability-0.1.5.md#upgrade-notes-for-014
+            Upgrading from 0.1.4 changes how proxies and saved passwords are checked. Read these notes first: https://github.com/superheroYu/sshnet-share/blob/${{ github.ref_name }}/docs/stability-0.1.5.md#upgrade-notes-for-014
+
+            Release guide with rollback notes and known limits: https://github.com/superheroYu/sshnet-share/blob/${{ github.ref_name }}/docs/stability-0.1.6.md
 
             Windows builds are not code-signed yet. Windows may show "Unknown Publisher" or SmartScreen prompts.
 

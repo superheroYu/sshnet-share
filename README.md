@@ -8,7 +8,7 @@
 
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/license-PolyForm%20NC%201.0.0-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg?logo=windows&logoColor=white)](#platform-support)
-[![Version: v0.1.5](https://img.shields.io/badge/version-v0.1.5-blue.svg)](docs/stability-0.1.5.md)
+[![Version: v0.1.6](https://img.shields.io/badge/version-v0.1.6-blue.svg)](docs/stability-0.1.6.md)
 
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131.svg?logo=tauri&logoColor=white)](https://tauri.app)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=white)](https://react.dev)
@@ -27,7 +27,7 @@ SSHNet Share is a Windows desktop client that brings one or more local proxy end
 <table>
   <tr>
     <td width="170"><b>Source version</b></td>
-    <td><code>v0.1.5</code> &mdash; Stable release · <a href="docs/stability-0.1.5.md">Release checks</a></td>
+    <td><code>v0.1.6</code> &mdash; Stable release · <a href="docs/stability-0.1.6.md">Release checks</a></td>
   </tr>
   <tr>
     <td><b>Repository</b></td>
@@ -62,7 +62,7 @@ SSHNet Share is a Windows desktop client that brings one or more local proxy end
 
 ## Platform Support
 
-The SSHNet Share `v0.1.5` desktop client is **Windows-only**. The current packaging, updater workflow, credential storage, and OpenSSH behavior checks target Windows desktop environments.
+The SSHNet Share `v0.1.6` desktop client is **Windows-only**. The current packaging, updater workflow, credential storage, and OpenSSH behavior checks target Windows desktop environments.
 
 ## Tech Stack
 
@@ -169,6 +169,7 @@ sequenceDiagram
 **Tunnel management**
 - Multi-profile, multi-port SSH reverse tunnel management.
 - Separate profiles for different local proxies, remote ports, SSH users, or SSH servers.
+- Server settings from `~/.ssh/config`. The host list follows changes to the file while the app runs.
 - Auto reconnect with manual stop cancellation.
 - Active Connections view with per-tunnel details.
 
@@ -243,7 +244,7 @@ Reloading leaves existing sessions untouched. If the error persists, check the l
 
 ## Installation
 
-Download the [stable Windows installer](https://github.com/superheroYu/sshnet-share/releases/latest) from GitHub Releases. This source tree builds `0.1.6-dev.1`. Before replacing `0.1.4`, read the [upgrade notes](docs/stability-0.1.5.md#upgrade-notes-for-014). The stable updater continues to follow the latest published release. See the [versioning and release guide](docs/release.md#versioning).
+Download the [stable Windows installer](https://github.com/superheroYu/sshnet-share/releases/latest) from GitHub Releases. This source tree builds `0.1.6`. Before replacing `0.1.5`, read the [upgrade notes](docs/stability-0.1.6.md#upgrade-notes-for-015). For `0.1.4`, start with the [earlier notes](docs/stability-0.1.5.md#upgrade-notes-for-014). The stable updater continues to follow the latest published release. See the [versioning and release guide](docs/release.md#versioning).
 
 > [!WARNING]
 > Early builds are not Windows code-signed. Windows may show **Unknown Publisher** or **SmartScreen** prompts. Only install builds downloaded from the project release page or another maintainer-confirmed channel.
@@ -314,6 +315,7 @@ See [`docs/package-build.md`](docs/package-build.md) for the two supported build
 | [`docs/auto-release.md`](docs/auto-release.md) | Auto-release and proxy traffic verification |
 | [`docs/stability-0.1.4.md`](docs/stability-0.1.4.md) | Version 0.1.4 stability review |
 | [`docs/stability-0.1.5.md`](docs/stability-0.1.5.md) | Version 0.1.5 upgrade notes, flow control, proxy safety, known limits and verification |
+| [`docs/stability-0.1.6.md`](docs/stability-0.1.6.md) | Version 0.1.6 upgrade notes, SSH config, known limits and verification |
 
 ---
 
